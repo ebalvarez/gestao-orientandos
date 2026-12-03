@@ -1283,9 +1283,13 @@ def acao_inicio(*_):
         st.caption("Selecione um comando abaixo para abrir diretamente a tarefa desejada.")
         for i in range(0, len(COMANDOS_INICIAIS), 2):
             for col, cmd in zip(st.columns(2), COMANDOS_INICIAIS[i:i + 2]):
-                if col.button(f'{COMANDOS.get(cmd, "▶️")} {cmd}', key=f"cmd_card_{i}_{cmd}", **FULL):
-                    _abrir_acao_orientador(cmd)
-                    st.rerun()
+                col.button(
+                    f'{COMANDOS.get(cmd, "▶️")} {cmd}',
+                    key=f"cmd_card_{i}_{cmd}",
+                    on_click=_abrir_acao_orientador,
+                    args=(cmd,),
+                    **FULL,
+                )
 
 
 ABAS_VALIDACAO = [
@@ -1728,7 +1732,7 @@ def painel_orientador(dados: dict):
                 st.session_state["autenticado_orientador"] = True
                 st.session_state["modo_acesso"] = "Sou Orientador (Gestão)"
                 st.session_state.setdefault("acao_selecionada", MENU_ORIENTADOR[0])
-                st.session_state.setdefault("selectbox_acao_orientador", st.session_state["acao_selecionada"])
+                st.session_state["selectbox_acao_orientador"] = st.session_state["acao_selecionada"]
                 st.rerun()
             else:
                 st.error("Senha incorreta. Tente novamente.")
@@ -1746,9 +1750,10 @@ def painel_orientador(dados: dict):
         badge="Coordenação e Orientação",
     )
 
-    st.session_state.setdefault("selectbox_acao_orientador", MENU_ORIENTADOR[0])
-    if st.session_state["selectbox_acao_orientador"] not in MENU_ORIENTADOR:
-        st.session_state["selectbox_acao_orientador"] = MENU_ORIENTADOR[0]
+    acao_alvo = st.session_state.get("acao_selecionada", MENU_ORIENTADOR[0])
+    if acao_alvo not in MENU_ORIENTADOR:
+        acao_alvo = MENU_ORIENTADOR[0]
+    st.session_state["selectbox_acao_orientador"] = acao_alvo
 
     acao = st.sidebar.selectbox(
         "O que deseja fazer?",
