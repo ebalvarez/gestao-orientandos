@@ -40,6 +40,7 @@ def _segredo(chave: str, env: str, padrao: str = "") -> str:
 ARQUIVO_DB = "controle_orientandos.xlsx"
 PASTA_PLANOS = "planos_trabalho"
 SENHA_ORIENTADOR_PADRAO = "admin2026"
+# Defina SENHA_ORIENTADOR em .streamlit/secrets.toml (ou como variável de ambiente) para sair do valor padrão.
 SENHA_ORIENTADOR = _segredo("SENHA_ORIENTADOR", "SENHA_ORIENTADOR", SENHA_ORIENTADOR_PADRAO)
 EMAIL_ORIENTADOR_PADRAO = ""
 CANDIDATOS_LOGO = [
@@ -57,7 +58,7 @@ TOPICOS_ORIENTANDO = [
     "📌 Outras Atividades",
 ]
 
-COMANDOS = {
+COMANDOS = {  # comando -> ícone (a ordem define o painel inicial)
     "Visualizar Ficha de Orientando": "🔎",
     "Cadastrar Novo Orientando": "👤",
     "Registrar Prorrogação de Prazo": "⏳",
@@ -97,7 +98,7 @@ MAPA_TIPO_CREDITO = {
     "Trabalho de Conclusão": "Trabalho de Conclusão", "Dissertação": "Trabalho de Conclusão", "Tese": "Trabalho de Conclusão",
 }
 
-ROTULOS_CAMPOS_PLANO = {
+ROTULOS_CAMPOS_PLANO = {  # a ordem deste dict define CAMPOS_PLANO_ESTRUTURADO
     "Titulo_Provisorio": "Título provisório",
     "ORCID": "ORCID",
     "PPG_Instituicao": "Programa de Pós-Graduação (PPG) / Instituição",
@@ -177,6 +178,9 @@ CSS_RESPONSIVO = """
 .hero-title { font-size: 1.65rem; font-weight: 800; color: #10325A; line-height: 1.2; margin-bottom: 4px; }
 .hero-sub { font-size: 0.95rem; color: #3E536B; line-height: 1.45; }
 [class*="st-key-painel_"] { border: 1px solid rgba(14, 143, 168, 0.28); border-top: 4px solid #C89228; border-radius: 14px; padding: 16px 18px; margin-bottom: 14px; background: #FFFFFF; box-shadow: 0 4px 14px rgba(16, 50, 90, 0.04); }
+.cmd-card { border: 1px solid rgba(16, 50, 90, 0.16); border-left: 4px solid #10325A; border-radius: 12px; padding: 13px 16px; margin-bottom: 10px; background: #FFFFFF; box-shadow: 0 2px 8px rgba(16, 50, 90, 0.04); transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease; }
+.cmd-card:hover { transform: translateY(-2px); border-color: #0E8FA8; border-left-color: #0E8FA8; box-shadow: 0 6px 16px rgba(14, 143, 168, 0.12); }
+.cmd-card a { text-decoration: none !important; color: #10325A !important; font-weight: 600; font-size: 0.98rem; display: block; line-height: 1.35; }
 div[data-testid="stDataFrame"] > div, div[data-testid="stDataEditor"] > div { overflow-x: auto !important; }
 @media (max-width: 768px) {
     .block-container { padding-left: 0.9rem !important; padding-right: 0.9rem !important; padding-top: 1rem !important; }
@@ -187,6 +191,8 @@ div[data-testid="stDataFrame"] > div, div[data-testid="stDataEditor"] > div { ov
     h3 { font-size: 1.1rem !important; }
     div[data-testid="stHorizontalBlock"] { flex-direction: column !important; gap: 0.5rem !important; }
     div[data-testid="stHorizontalBlock"] > div[data-testid="column"] { width: 100% !important; flex: 1 1 100% !important; min-width: 100% !important; }
+    .cmd-card { padding: 11px 13px; margin-bottom: 8px; }
+    .cmd-card a { font-size: 0.94rem; }
     div[data-testid="stMetricValue"] { font-size: 1.35rem !important; }
     button[kind="primary"], button[kind="secondary"], .stDownloadButton > button { width: 100% !important; }
 }
@@ -198,6 +204,7 @@ div[data-testid="stDataFrame"] > div, div[data-testid="stDataEditor"] > div { ov
 
 @st.cache_data(show_spinner=False)
 def logo_como_data_uri() -> str | None:
+    """Procura o logo (pasta atual ou do script) e o devolve embutido em base64."""
     base_dir = os.path.dirname(os.path.abspath(__file__))
     for nome in CANDIDATOS_LOGO:
         for caminho in (nome, os.path.join(base_dir, nome)):
@@ -237,6 +244,7 @@ def renderizar_logo_sidebar():
 
 
 def _txt(v) -> str:
+    """Texto limpo; None e NaN viram string vazia (evita 'nan' na tela)."""
     return "" if v is None or pd.isna(v) else str(v).strip()
 
 
@@ -291,6 +299,7 @@ def filtrar_matricula(df: pd.DataFrame, mat: str) -> pd.DataFrame:
 
 
 def aprovados(df: pd.DataFrame) -> pd.DataFrame:
+    """Registros oficiais (Aprovado, Oficial ou sem status)."""
     mascara = df["Validacao_Status"].map(lambda v: _txt(v) in ("", "Aprovado", "Oficial")).astype(bool)
     return df[mascara]
 
@@ -326,12 +335,13 @@ def _tabela_pg(aba: str) -> str:
     return _q(f"orientandos_{aba.lower()}")
 
 
-COL_ORDEM = _q("_ord")
+COL_ORDEM = _q("_ord")  # posição da linha: garante a mesma ordem de antes em SELECTs futuros
 
 
 @contextmanager
 def _pg():
-    import psycopg2
+    """Abre a conexão, confirma (commit) no sucesso, desfaz (rollback) no erro e sempre fecha."""
+    import psycopg2  # importado aqui para o modo XLSX funcionar sem o driver instalado
 
     conn = psycopg2.connect(obter_database_url(), connect_timeout=10)
     try:
@@ -346,6 +356,7 @@ def _pg():
 
 @st.cache_resource(show_spinner=False)
 def _garantir_tabelas_pg(url: str):
+    """Cria as tabelas e acrescenta colunas novas de versões futuras (roda uma vez por processo)."""
     with _pg() as conn, conn.cursor() as cur:
         for aba, colunas in ESTRUTURA_ABAS.items():
             definicoes = [f"{_q(c)} TEXT" for c in colunas] + [f"{COL_ORDEM} INTEGER"]
@@ -382,7 +393,7 @@ def _normalizar_tipos(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-NORMALIZADORES_ABA = {
+NORMALIZADORES_ABA = {  # ajustes aplicados ao carregar e ao salvar edições diretas
     "Orientandos": recalcular_previsoes,
     "Creditos": _normalizar_tipos,
     "Disciplinas_Ofertadas": _normalizar_tipos,
@@ -397,14 +408,16 @@ COLUNAS_NUMERICAS = ("ID", "Ano_Entrada", "Meses_Prorrogacao", "Creditos", "Prog
 
 
 def _numerizar(df: pd.DataFrame) -> pd.DataFrame:
+    """No PostgreSQL tudo é TEXT: devolve às colunas numéricas o tipo que o Excel já trazia."""
     for col in COLUNAS_NUMERICAS:
         if col in df.columns:
             num = pd.to_numeric(df[col], errors="coerce")
-            df[col] = num.where(num.notna() | df[col].isna(), df[col])
+            df[col] = num.where(num.notna() | df[col].isna(), df[col])  # texto não numérico é preservado
     return df
 
 
 def _padronizar_dados_carregados(brutos: dict) -> dict:
+    """Completa colunas ausentes, aplica padrões e normalizações (igual para XLSX e PostgreSQL)."""
     padroes = {"Validacao_Status": "Aprovado", "Origem_Registro": "Orientador"}
     dados = {}
     for aba, colunas in ESTRUTURA_ABAS.items():
@@ -421,6 +434,7 @@ def _padronizar_dados_carregados(brutos: dict) -> dict:
 
 
 def _assinatura(df: pd.DataFrame, colunas: list[str]) -> int:
+    """Impressão digital do conteúdo da tabela, para regravar só o que mudou."""
     texto = df.reindex(columns=colunas).astype(str)
     return int(pd.util.hash_pandas_object(texto, index=False).sum()) ^ len(texto)
 
@@ -475,7 +489,7 @@ def salvar_dados(dados: dict):
     if not alteradas:
         return
 
-    with _pg() as conn, conn.cursor() as cur:
+    with _pg() as conn, conn.cursor() as cur:  # uma transação: ou grava tudo, ou nada
         for aba in alteradas:
             colunas = ESTRUTURA_ABAS[aba]
             cur.execute(f"DELETE FROM {_tabela_pg(aba)}")
@@ -488,6 +502,7 @@ def salvar_dados(dados: dict):
 
 
 def gerar_excel_bytes_de_dados(dados: dict) -> bytes:
+    """Backup .xlsx gerado dos dados atuais (vale para PostgreSQL e para o modo XLSX)."""
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         for aba, colunas in ESTRUTURA_ABAS.items():
@@ -496,6 +511,7 @@ def gerar_excel_bytes_de_dados(dados: dict) -> bytes:
 
 
 def adicionar_registros(dados: dict, aba: str, registros: list[dict]):
+    """Acrescenta linhas (com ID sequencial nas abas que têm ID) e grava o banco."""
     base = proximo_id(dados[aba]) if "ID" in ESTRUTURA_ABAS[aba] else None
     linhas = [({"ID": base + i} if base is not None else {}) | r for i, r in enumerate(registros)]
     dados[aba] = pd.concat([dados[aba], pd.DataFrame(linhas)], ignore_index=True)
@@ -594,6 +610,7 @@ def _slug(texto) -> str:
 
 
 def _montar_mapa_chaves() -> dict:
+    """Aceita o nome do campo, o rótulo do modelo e alguns apelidos usados em versões anteriores."""
     mapa = {}
     for campo, rotulo in ROTULOS_CAMPOS_PLANO.items():
         mapa[_slug(campo)] = mapa[_slug(rotulo)] = campo
@@ -933,6 +950,8 @@ def _bloco_cronograma_duplicavel(key_prefix: str, mat: str) -> str:
     return consolidado
 
 
+# Formulário estruturado: seção -> linhas -> campos (campo, tipo, rótulo).
+# Tipos: "in" = text_input, "ta" = text_area, "sel" = selectbox, "sl" = slider.
 FORM_PLANO = [
     ("#### 1. Identificação", [
         [("Titulo_Provisorio", "in", "Título provisório*"), ("ORCID", "in", "ORCID")],
@@ -1121,6 +1140,7 @@ FORMULARIOS_ORIENTANDO = dict(zip(TOPICOS_ORIENTANDO, [
 
 
 def renderizar_painel_rapido_orientando(mat: str):
+    """Painel de acesso rápido com os 5 tópicos em que o orientando pode inserir informações."""
     key_topico = f"topico_ativo_orientando_{mat}"
     st.session_state.setdefault(key_topico, TOPICOS_ORIENTANDO[0])
 
@@ -1128,7 +1148,7 @@ def renderizar_painel_rapido_orientando(mat: str):
         st.subheader("🧭 Painel Inicial — Acesso Rápido a Comandos")
         st.caption("Escolha um dos 5 tópicos abaixo para inserir informações "
                    "(enviadas como **Pendente validação** para o orientador):")
-        for indices in (range(3), range(3, 5)):
+        for indices in (range(3), range(3, 5)):  # primeira linha com 3 botões, segunda com 2
             for col, idx in zip(st.columns(len(indices)), indices):
                 topico = TOPICOS_ORIENTANDO[idx]
                 ativo = st.session_state[key_topico] == topico
@@ -1243,6 +1263,7 @@ def exibir_painel_aluno(matricula, dados: dict, permitir_sugestao: bool = False)
 
 def selecionar_orientando(lista_alunos: dict, rotulo: str = "Orientando:", vazio: str = "Cadastre um orientando primeiro.",
                           key=None):
+    """Mostra o seletor e devolve a matrícula, ou None quando não há orientandos."""
     if not lista_alunos:
         st.info(vazio)
         return None
@@ -1253,6 +1274,7 @@ def _abrir_acao_orientador(cmd: str):
     st.session_state["autenticado_orientador"] = True
     st.session_state["modo_acesso"] = "Sou Orientador (Gestão)"
     st.session_state["acao_selecionada"] = cmd
+    st.session_state["selectbox_acao_orientador"] = cmd
 
 
 def acao_inicio(*_):
@@ -1706,6 +1728,7 @@ def painel_orientador(dados: dict):
                 st.session_state["autenticado_orientador"] = True
                 st.session_state["modo_acesso"] = "Sou Orientador (Gestão)"
                 st.session_state.setdefault("acao_selecionada", MENU_ORIENTADOR[0])
+                st.session_state.setdefault("selectbox_acao_orientador", st.session_state["acao_selecionada"])
                 st.rerun()
             else:
                 st.error("Senha incorreta. Tente novamente.")
@@ -1714,6 +1737,7 @@ def painel_orientador(dados: dict):
     if st.sidebar.button("Sair do Modo Orientador", key="btn_sair_orientador"):
         st.session_state["autenticado_orientador"] = False
         st.session_state["acao_selecionada"] = MENU_ORIENTADOR[0]
+        st.session_state["selectbox_acao_orientador"] = MENU_ORIENTADOR[0]
         st.rerun()
 
     renderizar_banner_apresentacao(
@@ -1722,18 +1746,16 @@ def painel_orientador(dados: dict):
         badge="Coordenação e Orientação",
     )
 
-    st.session_state.setdefault("acao_selecionada", MENU_ORIENTADOR[0])
-    if st.session_state["acao_selecionada"] not in MENU_ORIENTADOR:
-        st.session_state["acao_selecionada"] = MENU_ORIENTADOR[0]
+    st.session_state.setdefault("selectbox_acao_orientador", MENU_ORIENTADOR[0])
+    if st.session_state["selectbox_acao_orientador"] not in MENU_ORIENTADOR:
+        st.session_state["selectbox_acao_orientador"] = MENU_ORIENTADOR[0]
 
     acao = st.sidebar.selectbox(
         "O que deseja fazer?",
         MENU_ORIENTADOR,
-        index=MENU_ORIENTADOR.index(st.session_state["acao_selecionada"]),
         key="selectbox_acao_orientador",
     )
-    if acao != st.session_state["acao_selecionada"]:
-        st.session_state["acao_selecionada"] = acao
+    st.session_state["acao_selecionada"] = acao
 
     alunos = dados["Orientandos"]
     lista = {f"{r['Nome']} ({r['Matricula']})": str(r["Matricula"]) for _, r in alunos.iterrows()}
