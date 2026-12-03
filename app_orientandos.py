@@ -5,6 +5,7 @@ import os
 import re
 import smtplib
 import unicodedata
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from urllib.parse import quote
@@ -38,8 +39,8 @@ def _segredo(chave: str, env: str, padrao: str = "") -> str:
 
 ARQUIVO_DB = "controle_orientandos.xlsx"
 PASTA_PLANOS = "planos_trabalho"
-# Defina `senha_orientador` em .streamlit/secrets.toml (ou SENHA_ORIENTADOR no ambiente) para sair do valor padrão.
-SENHA_ORIENTADOR = _segredo("senha_orientador", "SENHA_ORIENTADOR", "admin2026")
+SENHA_ORIENTADOR_PADRAO = "admin2026"
+SENHA_ORIENTADOR = _segredo("SENHA_ORIENTADOR", "SENHA_ORIENTADOR", SENHA_ORIENTADOR_PADRAO)
 EMAIL_ORIENTADOR_PADRAO = ""
 CANDIDATOS_LOGO = [
     "Gemini_Generated_Image_v48pvuv48pvuv48p.jpg", "logo_orientandos.jpg", "logo_orientandos.png", "logo.jpg", "logo.png",
@@ -56,7 +57,7 @@ TOPICOS_ORIENTANDO = [
     "📌 Outras Atividades",
 ]
 
-COMANDOS = {  # comando -> ícone (a ordem define o painel inicial)
+COMANDOS = {
     "Visualizar Ficha de Orientando": "🔎",
     "Cadastrar Novo Orientando": "👤",
     "Registrar Prorrogação de Prazo": "⏳",
@@ -96,7 +97,7 @@ MAPA_TIPO_CREDITO = {
     "Trabalho de Conclusão": "Trabalho de Conclusão", "Dissertação": "Trabalho de Conclusão", "Tese": "Trabalho de Conclusão",
 }
 
-ROTULOS_CAMPOS_PLANO = {  # a ordem deste dict define CAMPOS_PLANO_ESTRUTURADO
+ROTULOS_CAMPOS_PLANO = {
     "Titulo_Provisorio": "Título provisório",
     "ORCID": "ORCID",
     "PPG_Instituicao": "Programa de Pós-Graduação (PPG) / Instituição",
@@ -176,9 +177,6 @@ CSS_RESPONSIVO = """
 .hero-title { font-size: 1.65rem; font-weight: 800; color: #10325A; line-height: 1.2; margin-bottom: 4px; }
 .hero-sub { font-size: 0.95rem; color: #3E536B; line-height: 1.45; }
 [class*="st-key-painel_"] { border: 1px solid rgba(14, 143, 168, 0.28); border-top: 4px solid #C89228; border-radius: 14px; padding: 16px 18px; margin-bottom: 14px; background: #FFFFFF; box-shadow: 0 4px 14px rgba(16, 50, 90, 0.04); }
-.cmd-card { border: 1px solid rgba(16, 50, 90, 0.16); border-left: 4px solid #10325A; border-radius: 12px; padding: 13px 16px; margin-bottom: 10px; background: #FFFFFF; box-shadow: 0 2px 8px rgba(16, 50, 90, 0.04); transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease; }
-.cmd-card:hover { transform: translateY(-2px); border-color: #0E8FA8; border-left-color: #0E8FA8; box-shadow: 0 6px 16px rgba(14, 143, 168, 0.12); }
-.cmd-card a { text-decoration: none !important; color: #10325A !important; font-weight: 600; font-size: 0.98rem; display: block; line-height: 1.35; }
 div[data-testid="stDataFrame"] > div, div[data-testid="stDataEditor"] > div { overflow-x: auto !important; }
 @media (max-width: 768px) {
     .block-container { padding-left: 0.9rem !important; padding-right: 0.9rem !important; padding-top: 1rem !important; }
@@ -189,8 +187,6 @@ div[data-testid="stDataFrame"] > div, div[data-testid="stDataEditor"] > div { ov
     h3 { font-size: 1.1rem !important; }
     div[data-testid="stHorizontalBlock"] { flex-direction: column !important; gap: 0.5rem !important; }
     div[data-testid="stHorizontalBlock"] > div[data-testid="column"] { width: 100% !important; flex: 1 1 100% !important; min-width: 100% !important; }
-    .cmd-card { padding: 11px 13px; margin-bottom: 8px; }
-    .cmd-card a { font-size: 0.94rem; }
     div[data-testid="stMetricValue"] { font-size: 1.35rem !important; }
     button[kind="primary"], button[kind="secondary"], .stDownloadButton > button { width: 100% !important; }
 }
@@ -202,7 +198,6 @@ div[data-testid="stDataFrame"] > div, div[data-testid="stDataEditor"] > div { ov
 
 @st.cache_data(show_spinner=False)
 def logo_como_data_uri() -> str | None:
-    """Procura o logo (pasta atual ou do script) e o devolve embutido em base64."""
     base_dir = os.path.dirname(os.path.abspath(__file__))
     for nome in CANDIDATOS_LOGO:
         for caminho in (nome, os.path.join(base_dir, nome)):
@@ -242,7 +237,6 @@ def renderizar_logo_sidebar():
 
 
 def _txt(v) -> str:
-    """Texto limpo; None e NaN viram string vazia (evita 'nan' na tela)."""
     return "" if v is None or pd.isna(v) else str(v).strip()
 
 
@@ -297,7 +291,6 @@ def filtrar_matricula(df: pd.DataFrame, mat: str) -> pd.DataFrame:
 
 
 def aprovados(df: pd.DataFrame) -> pd.DataFrame:
-    """Registros oficiais (Aprovado, Oficial ou sem status)."""
     mascara = df["Validacao_Status"].map(lambda v: _txt(v) in ("", "Aprovado", "Oficial")).astype(bool)
     return df[mascara]
 
@@ -314,12 +307,57 @@ def calcular_previsao_conclusao(ano_entrada: int, nivel: str, meses_prorrog: int
     return fim.strftime("%m/%Y"), prorrog
 
 
-# ============================================================ BANCO DE DADOS (XLSX)
+# ============================================================ BANCO DE DADOS (POSTGRESQL OU XLSX)
+
+
+def obter_database_url() -> str:
+    return _segredo("DATABASE_URL", "DATABASE_URL").strip()
+
+
+def usar_postgres() -> bool:
+    return bool(obter_database_url())
+
+
+def _q(nome: str) -> str:
+    return '"' + nome.replace('"', '""') + '"'
+
+
+def _tabela_pg(aba: str) -> str:
+    return _q(f"orientandos_{aba.lower()}")
+
+
+COL_ORDEM = _q("_ord")
+
+
+@contextmanager
+def _pg():
+    import psycopg2
+
+    conn = psycopg2.connect(obter_database_url(), connect_timeout=10)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@st.cache_resource(show_spinner=False)
+def _garantir_tabelas_pg(url: str):
+    with _pg() as conn, conn.cursor() as cur:
+        for aba, colunas in ESTRUTURA_ABAS.items():
+            definicoes = [f"{_q(c)} TEXT" for c in colunas] + [f"{COL_ORDEM} INTEGER"]
+            cur.execute(f"CREATE TABLE IF NOT EXISTS {_tabela_pg(aba)} ({', '.join(definicoes)})")
+            cur.execute(f"ALTER TABLE {_tabela_pg(aba)} " + ", ".join(f"ADD COLUMN IF NOT EXISTS {d}" for d in definicoes))
 
 
 def inicializar_banco():
     os.makedirs(PASTA_PLANOS, exist_ok=True)
-    if not os.path.exists(ARQUIVO_DB):
+    if usar_postgres():
+        _garantir_tabelas_pg(obter_database_url())
+    elif not os.path.exists(ARQUIVO_DB):
         with pd.ExcelWriter(ARQUIVO_DB, engine="openpyxl") as writer:
             for aba, colunas in ESTRUTURA_ABAS.items():
                 pd.DataFrame(columns=colunas).to_excel(writer, sheet_name=aba, index=False)
@@ -344,7 +382,7 @@ def _normalizar_tipos(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-NORMALIZADORES_ABA = {  # ajustes aplicados ao carregar e ao salvar edições diretas
+NORMALIZADORES_ABA = {
     "Orientandos": recalcular_previsoes,
     "Creditos": _normalizar_tipos,
     "Disciplinas_Ofertadas": _normalizar_tipos,
@@ -355,33 +393,109 @@ def normalizar_aba(aba: str, df: pd.DataFrame) -> pd.DataFrame:
     return NORMALIZADORES_ABA[aba](df) if aba in NORMALIZADORES_ABA and not df.empty else df
 
 
-def carregar_dados() -> dict:
-    inicializar_banco()
-    xls = pd.ExcelFile(ARQUIVO_DB)
+COLUNAS_NUMERICAS = ("ID", "Ano_Entrada", "Meses_Prorrogacao", "Creditos", "Progresso_Pct", "Ano")
+
+
+def _numerizar(df: pd.DataFrame) -> pd.DataFrame:
+    for col in COLUNAS_NUMERICAS:
+        if col in df.columns:
+            num = pd.to_numeric(df[col], errors="coerce")
+            df[col] = num.where(num.notna() | df[col].isna(), df[col])
+    return df
+
+
+def _padronizar_dados_carregados(brutos: dict) -> dict:
     padroes = {"Validacao_Status": "Aprovado", "Origem_Registro": "Orientador"}
     dados = {}
     for aba, colunas in ESTRUTURA_ABAS.items():
-        if aba in xls.sheet_names:
-            df = pd.read_excel(xls, sheet_name=aba, dtype={"Matricula": str})
-            for col in colunas:
-                if col not in df.columns:
-                    df[col] = padroes.get(col)
-            df = df[colunas]
-        else:
-            df = pd.DataFrame(columns=colunas)
+        df = brutos.get(aba)
+        df = pd.DataFrame(columns=colunas) if df is None else df.copy()
+        for col in colunas:
+            if col not in df.columns:
+                df[col] = padroes.get(col)
+        df = _numerizar(df[colunas])
+        if "Matricula" in df.columns:
+            df["Matricula"] = df["Matricula"].fillna("").astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
         dados[aba] = normalizar_aba(aba, df)
+    return dados
+
+
+def _assinatura(df: pd.DataFrame, colunas: list[str]) -> int:
+    texto = df.reindex(columns=colunas).astype(str)
+    return int(pd.util.hash_pandas_object(texto, index=False).sum()) ^ len(texto)
+
+
+def _para_texto(v) -> str:
+    if pd.isna(v):
+        return ""
+    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+
+
+def _ler_postgres() -> dict:
+    brutos = {}
+    with _pg() as conn, conn.cursor() as cur:
+        for aba, colunas in ESTRUTURA_ABAS.items():
+            cur.execute(f"SELECT {', '.join(_q(c) for c in colunas)} FROM {_tabela_pg(aba)} "
+                        f"ORDER BY {COL_ORDEM} NULLS LAST")
+            linhas = cur.fetchall()
+            brutos[aba] = (pd.DataFrame(linhas, columns=colunas).replace("", pd.NA) if linhas
+                           else pd.DataFrame(columns=colunas))
+    return brutos
+
+
+def _ler_xlsx() -> dict:
+    xls = pd.ExcelFile(ARQUIVO_DB)
+    return {aba: pd.read_excel(xls, sheet_name=aba, dtype={"Matricula": str})
+            for aba in ESTRUTURA_ABAS if aba in xls.sheet_names}
+
+
+def carregar_dados() -> dict:
+    inicializar_banco()
+    dados = _padronizar_dados_carregados(_ler_postgres() if usar_postgres() else _ler_xlsx())
+    if usar_postgres():
+        st.session_state["_assinaturas_pg"] = {a: _assinatura(df, ESTRUTURA_ABAS[a]) for a, df in dados.items()}
     return dados
 
 
 def salvar_dados(dados: dict):
     os.makedirs(PASTA_PLANOS, exist_ok=True)
-    with pd.ExcelWriter(ARQUIVO_DB, engine="openpyxl") as writer:
-        for aba, df in dados.items():
-            df.to_excel(writer, sheet_name=aba, index=False)
+    if not usar_postgres():
+        with pd.ExcelWriter(ARQUIVO_DB, engine="openpyxl") as writer:
+            for aba, df in dados.items():
+                df.to_excel(writer, sheet_name=aba, index=False)
+        return
+
+    from psycopg2.extras import execute_values
+
+    vazio = {aba: pd.DataFrame(columns=cols) for aba, cols in ESTRUTURA_ABAS.items()}
+    tabelas = {aba: dados.get(aba, vazio[aba]) for aba in ESTRUTURA_ABAS}
+    antigas = st.session_state.setdefault("_assinaturas_pg", {})
+    novas = {aba: _assinatura(df, ESTRUTURA_ABAS[aba]) for aba, df in tabelas.items()}
+    alteradas = [aba for aba in ESTRUTURA_ABAS if novas[aba] != antigas.get(aba)]
+    if not alteradas:
+        return
+
+    with _pg() as conn, conn.cursor() as cur:
+        for aba in alteradas:
+            colunas = ESTRUTURA_ABAS[aba]
+            cur.execute(f"DELETE FROM {_tabela_pg(aba)}")
+            linhas = [(*(_para_texto(v) for v in row), pos)
+                      for pos, row in enumerate(tabelas[aba].reindex(columns=colunas).itertuples(index=False))]
+            if linhas:
+                execute_values(cur, f"INSERT INTO {_tabela_pg(aba)} ({', '.join(_q(c) for c in colunas)}, {COL_ORDEM}) "
+                                    "VALUES %s", linhas)
+    antigas.update(novas)
+
+
+def gerar_excel_bytes_de_dados(dados: dict) -> bytes:
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        for aba, colunas in ESTRUTURA_ABAS.items():
+            dados.get(aba, pd.DataFrame(columns=colunas)).to_excel(writer, sheet_name=aba, index=False)
+    return buf.getvalue()
 
 
 def adicionar_registros(dados: dict, aba: str, registros: list[dict]):
-    """Acrescenta linhas (com ID sequencial nas abas que têm ID) e grava o banco."""
     base = proximo_id(dados[aba]) if "ID" in ESTRUTURA_ABAS[aba] else None
     linhas = [({"ID": base + i} if base is not None else {}) | r for i, r in enumerate(registros)]
     dados[aba] = pd.concat([dados[aba], pd.DataFrame(linhas)], ignore_index=True)
@@ -480,7 +594,6 @@ def _slug(texto) -> str:
 
 
 def _montar_mapa_chaves() -> dict:
-    """Aceita o nome do campo, o rótulo do modelo e alguns apelidos usados em versões anteriores."""
     mapa = {}
     for campo, rotulo in ROTULOS_CAMPOS_PLANO.items():
         mapa[_slug(campo)] = mapa[_slug(rotulo)] = campo
@@ -820,8 +933,6 @@ def _bloco_cronograma_duplicavel(key_prefix: str, mat: str) -> str:
     return consolidado
 
 
-# Formulário estruturado: seção -> linhas -> campos (campo, tipo, rótulo).
-# Tipos: "in" = text_input, "ta" = text_area, "sel" = selectbox, "sl" = slider.
 FORM_PLANO = [
     ("#### 1. Identificação", [
         [("Titulo_Provisorio", "in", "Título provisório*"), ("ORCID", "in", "ORCID")],
@@ -1010,7 +1121,6 @@ FORMULARIOS_ORIENTANDO = dict(zip(TOPICOS_ORIENTANDO, [
 
 
 def renderizar_painel_rapido_orientando(mat: str):
-    """Painel de acesso rápido com os 5 tópicos em que o orientando pode inserir informações."""
     key_topico = f"topico_ativo_orientando_{mat}"
     st.session_state.setdefault(key_topico, TOPICOS_ORIENTANDO[0])
 
@@ -1018,7 +1128,7 @@ def renderizar_painel_rapido_orientando(mat: str):
         st.subheader("🧭 Painel Inicial — Acesso Rápido a Comandos")
         st.caption("Escolha um dos 5 tópicos abaixo para inserir informações "
                    "(enviadas como **Pendente validação** para o orientador):")
-        for indices in (range(3), range(3, 5)):  # primeira linha com 3 botões, segunda com 2
+        for indices in (range(3), range(3, 5)):
             for col, idx in zip(st.columns(len(indices)), indices):
                 topico = TOPICOS_ORIENTANDO[idx]
                 ativo = st.session_state[key_topico] == topico
@@ -1133,11 +1243,16 @@ def exibir_painel_aluno(matricula, dados: dict, permitir_sugestao: bool = False)
 
 def selecionar_orientando(lista_alunos: dict, rotulo: str = "Orientando:", vazio: str = "Cadastre um orientando primeiro.",
                           key=None):
-    """Mostra o seletor e devolve a matrícula, ou None quando não há orientandos."""
     if not lista_alunos:
         st.info(vazio)
         return None
     return lista_alunos[st.selectbox(rotulo, list(lista_alunos), key=key)]
+
+
+def _abrir_acao_orientador(cmd: str):
+    st.session_state["autenticado_orientador"] = True
+    st.session_state["modo_acesso"] = "Sou Orientador (Gestão)"
+    st.session_state["acao_selecionada"] = cmd
 
 
 def acao_inicio(*_):
@@ -1146,8 +1261,9 @@ def acao_inicio(*_):
         st.caption("Selecione um comando abaixo para abrir diretamente a tarefa desejada.")
         for i in range(0, len(COMANDOS_INICIAIS), 2):
             for col, cmd in zip(st.columns(2), COMANDOS_INICIAIS[i:i + 2]):
-                col.markdown(f'<div class="cmd-card"><a href="?acao={quote(cmd)}" target="_self">'
-                             f'{COMANDOS.get(cmd, "▶️")} {cmd}</a></div>', unsafe_allow_html=True)
+                if col.button(f'{COMANDOS.get(cmd, "▶️")} {cmd}', key=f"cmd_card_{i}_{cmd}", **FULL):
+                    _abrir_acao_orientador(cmd)
+                    st.rerun()
 
 
 ABAS_VALIDACAO = [
@@ -1578,24 +1694,24 @@ def portal_orientando(dados: dict):
 
 
 def painel_orientador(dados: dict):
-    if not st.session_state["autenticado_orientador"]:
+    if not st.session_state.get("autenticado_orientador", False):
         renderizar_banner_apresentacao(
             titulo="Acesso do Orientador",
             subtitulo="Entre com sua senha para abrir o Painel Inicial — Acesso Rápido a Comandos e gerenciar orientações.",
             badge="Gestão Acadêmica",
         )
-        senha = st.text_input("Digite a senha do orientador", type="password")
-        if st.button("Entrar no Painel", type="primary"):
-            if hmac.compare_digest(senha.encode(), SENHA_ORIENTADOR.encode()):
+        senha = st.text_input("Digite a senha do orientador", type="password", key="input_senha_orientador")
+        if st.button("Entrar no Painel", type="primary", key="btn_entrar_orientador"):
+            if hmac.compare_digest(senha.encode("utf-8"), SENHA_ORIENTADOR.strip().encode("utf-8")):
                 st.session_state["autenticado_orientador"] = True
-                st.session_state["acao_selecionada"] = MENU_ORIENTADOR[0]
-                st.query_params["acao"] = MENU_ORIENTADOR[0]
+                st.session_state["modo_acesso"] = "Sou Orientador (Gestão)"
+                st.session_state.setdefault("acao_selecionada", MENU_ORIENTADOR[0])
                 st.rerun()
             else:
                 st.error("Senha incorreta. Tente novamente.")
         st.stop()
 
-    if st.sidebar.button("Sair do Modo Orientador"):
+    if st.sidebar.button("Sair do Modo Orientador", key="btn_sair_orientador"):
         st.session_state["autenticado_orientador"] = False
         st.session_state["acao_selecionada"] = MENU_ORIENTADOR[0]
         st.rerun()
@@ -1607,35 +1723,53 @@ def painel_orientador(dados: dict):
     )
 
     st.session_state.setdefault("acao_selecionada", MENU_ORIENTADOR[0])
-    acao_query = st.query_params.get("acao")
-    if acao_query in MENU_ORIENTADOR:
-        st.session_state["acao_selecionada"] = acao_query
+    if st.session_state["acao_selecionada"] not in MENU_ORIENTADOR:
+        st.session_state["acao_selecionada"] = MENU_ORIENTADOR[0]
 
-    acao = st.sidebar.selectbox("O que deseja fazer?", MENU_ORIENTADOR,
-                                index=MENU_ORIENTADOR.index(st.session_state["acao_selecionada"]),
-                                key="selectbox_acao_orientador")
+    acao = st.sidebar.selectbox(
+        "O que deseja fazer?",
+        MENU_ORIENTADOR,
+        index=MENU_ORIENTADOR.index(st.session_state["acao_selecionada"]),
+        key="selectbox_acao_orientador",
+    )
     if acao != st.session_state["acao_selecionada"]:
         st.session_state["acao_selecionada"] = acao
-        st.query_params["acao"] = acao
 
     alunos = dados["Orientandos"]
     lista = {f"{r['Nome']} ({r['Matricula']})": str(r["Matricula"]) for _, r in alunos.iterrows()}
     ACOES_ORIENTADOR[acao](dados, alunos, lista)
 
-    if os.path.exists(ARQUIVO_DB):
-        with open(ARQUIVO_DB, "rb") as f:
-            st.sidebar.download_button(label="📥 Baixar Backup (.xlsx)", data=f,
-                                      file_name="controle_orientandos_backup.xlsx", mime=MIME_XLSX)
+    st.sidebar.download_button(label="📥 Baixar Backup (.xlsx)", data=gerar_excel_bytes_de_dados(dados),
+                               file_name="controle_orientandos_backup.xlsx", mime=MIME_XLSX)
 
 
 # ============================================================ PONTO DE ENTRADA
 st.markdown(CSS_RESPONSIVO, unsafe_allow_html=True)
-_dados = carregar_dados()
+try:
+    _dados = carregar_dados()
+except Exception as exc:
+    st.error(f"Não foi possível acessar o banco de dados: {exc}")
+    st.stop()
+
 st.session_state.setdefault("autenticado_orientador", False)
+st.session_state.setdefault("modo_acesso", "Sou Orientando (Consulta)")
+st.session_state.setdefault("acao_selecionada", MENU_ORIENTADOR[0])
 
 renderizar_logo_sidebar()
-if st.sidebar.radio("Selecione o modo de acesso:", ["Sou Orientando (Consulta)", "Sou Orientador (Gestão)"]) \
-        == "Sou Orientando (Consulta)":
+if usar_postgres():
+    st.sidebar.success("☁️ Banco: Supabase (PostgreSQL) conectado")
+else:
+    st.sidebar.info("💾 Banco: Planilha Excel local")
+
+modo = st.sidebar.radio(
+    "Selecione o modo de acesso:",
+    ["Sou Orientando (Consulta)", "Sou Orientador (Gestão)"],
+    index=0 if st.session_state["modo_acesso"] == "Sou Orientando (Consulta)" else 1,
+    key="radio_modo_acesso",
+)
+st.session_state["modo_acesso"] = modo
+
+if modo == "Sou Orientando (Consulta)":
     portal_orientando(_dados)
 else:
     painel_orientador(_dados)
