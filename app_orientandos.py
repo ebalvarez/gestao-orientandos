@@ -1,0 +1,1641 @@
+import base64
+import hmac
+import io
+import os
+import re
+import smtplib
+import unicodedata
+from datetime import date, datetime, timedelta, timezone
+from email.message import EmailMessage
+from urllib.parse import quote
+from xml.sax.saxutils import escape
+
+import docx
+import openpyxl
+import pandas as pd
+import streamlit as st
+from dateutil.relativedelta import relativedelta
+from lxml import etree
+from pypdf import PdfReader
+
+st.set_page_config(page_title="Gestão de Orientandos", page_icon="🎓", layout="wide", initial_sidebar_state="auto")
+
+# Largura total: versões novas do Streamlit usam width="stretch"; as antigas, use_container_width.
+_VERSAO_ST = tuple(int(n) for n in re.findall(r"\d+", st.__version__)[:2])
+FULL = {"width": "stretch"} if _VERSAO_ST >= (1, 50) else {"use_container_width": True}
+
+# ============================================================ CONFIGURAÇÃO
+
+
+def _segredo(chave: str, env: str, padrao: str = "") -> str:
+    """Lê de st.secrets, depois de variável de ambiente, depois do padrão."""
+    try:
+        valor = st.secrets.get(chave)
+    except Exception:
+        valor = None
+    return valor or os.environ.get(env, padrao)
+
+
+ARQUIVO_DB = "controle_orientandos.xlsx"
+PASTA_PLANOS = "planos_trabalho"
+# Defina `senha_orientador` em .streamlit/secrets.toml (ou SENHA_ORIENTADOR no ambiente) para sair do valor padrão.
+SENHA_ORIENTADOR = _segredo("senha_orientador", "SENHA_ORIENTADOR", "admin2026")
+EMAIL_ORIENTADOR_PADRAO = ""
+CANDIDATOS_LOGO = [
+    "Gemini_Generated_Image_v48pvuv48pvuv48p.jpg", "logo_orientandos.jpg", "logo_orientandos.png", "logo.jpg", "logo.png",
+]
+
+PENDENTE = {"Validacao_Status": "Pendente validação", "Origem_Registro": "Orientando"}
+OFICIAL = {"Validacao_Status": "Aprovado", "Origem_Registro": "Orientador"}
+
+TOPICOS_ORIENTANDO = [
+    "📋 Plano de Trabalho",
+    "🗣️ Orientações e Avanços",
+    "📚 Disciplinas e Créditos",
+    "📝 Produção Científica e Técnica",
+    "📌 Outras Atividades",
+]
+
+COMANDOS = {  # comando -> ícone (a ordem define o painel inicial)
+    "Visualizar Ficha de Orientando": "🔎",
+    "Cadastrar Novo Orientando": "👤",
+    "Registrar Prorrogação de Prazo": "⏳",
+    "Catálogo de Disciplinas": "📖",
+    "Lançar Disciplina / Créditos": "🎓",
+    "Plano de Trabalho (Upload e Acompanhamento)": "📋",
+    "Registrar Orientação / Avanços": "🗣️",
+    "Registrar Produção Científica/Técnica": "📝",
+    "Agendar / Atualizar Banca": "📅",
+    "Registrar Atividade Realizada": "📌",
+    "Editar Tabelas Diretamente": "📊",
+}
+COMANDOS_INICIAIS = list(COMANDOS)
+MENU_ORIENTADOR = [
+    "Início (Painel de Comandos)",
+    "Validar Sugestões dos Orientandos",
+    "Calendário e E-mail de Reuniões",
+] + COMANDOS_INICIAIS
+
+REGRAS_CREDITOS = {
+    "Mestrado": {"total_minimo": 24.0, "Obrigatórias": 4.0, "Eletivas / Validação": 8.0,
+                 "Atividades Complementares": 2.0, "Trabalho de Conclusão": 6.0},
+    "Doutorado": {"total_minimo": 36.0, "Obrigatórias": 4.0, "Eletivas / Validação": 12.0,
+                  "Atividades Complementares": 4.0, "Trabalho de Conclusão": 12.0},
+}
+CATEGORIAS_CREDITO = list(REGRAS_CREDITOS["Mestrado"])[1:]
+STATUS_PLANO_VALIDOS = ["Não iniciado", "Em andamento", "Concluído", "Atrasado"]
+FINALIDADES_PLANO = ["Acompanhamento Semestral", "Ingresso/Matrícula", "Bolsa/Pesquisa", "Estágio de Docência"]
+
+MAPA_TIPO_CREDITO = {
+    "Obrigatória": "Obrigatórias", "Obrigatórias": "Obrigatórias",
+    "Optativa": "Eletivas / Validação", "Optativas": "Eletivas / Validação",
+    "Eletiva": "Eletivas / Validação", "Eletivas": "Eletivas / Validação",
+    "Eletivas / Validação": "Eletivas / Validação", "Validação de Créditos": "Eletivas / Validação",
+    "Comp. Científica": "Atividades Complementares", "Comp. Técnica": "Atividades Complementares",
+    "Atividade Complementar": "Atividades Complementares", "Atividades Complementares": "Atividades Complementares",
+    "Trabalho de Conclusão": "Trabalho de Conclusão", "Dissertação": "Trabalho de Conclusão", "Tese": "Trabalho de Conclusão",
+}
+
+ROTULOS_CAMPOS_PLANO = {  # a ordem deste dict define CAMPOS_PLANO_ESTRUTURADO
+    "Titulo_Provisorio": "Título provisório",
+    "ORCID": "ORCID",
+    "PPG_Instituicao": "Programa de Pós-Graduação (PPG) / Instituição",
+    "Area_Linha_Pesquisa": "Área de concentração e linha de pesquisa",
+    "Orientador": "Orientador(a)",
+    "Coorientador": "Coorientador(a)",
+    "Bolsa_Financiamento": "Bolsa / Financiamento",
+    "Finalidade_Plano": "Finalidade do plano",
+    "Resumo": "Resumo",
+    "Justificativa_Relevancia": "Justificativa e relevância",
+    "Objetivo_Geral": "Objetivo geral",
+    "Objetivos_Especificos": "Objetivos específicos",
+    "Referencial_Teorico_Hipoteses": "Referencial teórico / Hipótese / Questões",
+    "Metodologia": "Metodologia",
+    "Aspectos_Eticos_Legais": "Aspectos éticos e legais",
+    "Tipos_Formatos_Dados": "Tipos e formatos dos dados (FAIR)",
+    "Repositorio_DOI": "Repositório confiável e identificador persistente (DOI)",
+    "Metadados_Documentacao": "Metadados e documentação",
+    "Licenciamento_Aberto": "Licenciamento aberto",
+    "Prazo_Restricoes_LGPD": "Prazo de abertura, restrições e LGPD",
+    "Atividades_Formativas": "Atividades formativas do curso",
+    "Produtos_Resultados_Esperados": "Produtos e resultados esperados",
+    "Cronograma_Semestres": "Cronograma de execução",
+    "Referencias_Bibliograficas": "Referências bibliográficas",
+    "Local_Data_Assinaturas": "Local, data e assinaturas",
+    "Progresso_Pct": "Andamento geral (%)",
+    "Status": "Status",
+    "Observacoes": "Observações complementares",
+}
+CAMPOS_PLANO_ESTRUTURADO = list(ROTULOS_CAMPOS_PLANO)
+CAMPOS_TEXTO_PLANO = [c for c in CAMPOS_PLANO_ESTRUTURADO if c not in ("Progresso_Pct", "Status")]
+
+EXEMPLOS_PLANO = {c: "" for c in CAMPOS_PLANO_ESTRUTURADO} | {
+    "ORCID": "0000-0000-0000-0000",
+    "Bolsa_Financiamento": "Sem bolsa",
+    "Finalidade_Plano": FINALIDADES_PLANO[0],
+    "Licenciamento_Aberto": "CC BY 4.0",
+    "Cronograma_Semestres": "Etapa 1 (de 03/2026 até 08/2026): Revisão bibliográfica e delimitação metodológica\n"
+                            "Etapa 2 (de 09/2026 até 02/2027): Coleta e curadoria inicial dos dados",
+    "Progresso_Pct": 0,
+    "Status": "Não iniciado",
+}
+
+ESTRUTURA_ABAS = {
+    "Orientandos": "Matricula Nome Email Nivel Ano_Entrada Meses_Prorrogacao Previsao_Conclusao Projeto Status".split(),
+    "Disciplinas_Ofertadas": "Codigo Nome_Disciplina Tipo Creditos".split(),
+    "Creditos": "ID Matricula Codigo_Disciplina Tipo Atividade_Disciplina Creditos Semestre Situacao "
+                "Validacao_Status Origem_Registro".split(),
+    "Plano_Trabalho": ["ID", "Matricula", *CAMPOS_PLANO_ESTRUTURADO, "Arquivo_Anexo", "Validacao_Status", "Origem_Registro"],
+    "Producoes": "ID Matricula Categoria Tipo_Veiculo Titulo Revista_Evento Status Ano Link_DOI "
+                 "Validacao_Status Origem_Registro".split(),
+    "Bancas": "ID Matricula Etapa Data Hora Local_Link Membro_1_Presidente Membro_2 Membro_3 "
+              "Membro_4_Suplente Resultado".split(),
+    "Orientacoes": "ID Matricula Data Pauta_Avancos Orientacoes_Repassadas Proximos_Passos Prazo "
+                   "Validacao_Status Origem_Registro".split(),
+    "Atividades": "ID Matricula Data Descricao_Atividade Horas_Creditos Validacao_Status Origem_Registro".split(),
+    "Reunioes": "ID Matricula Nome_Orientando Email_Orientando Email_Orientador Data_Reuniao Hora Local_Link "
+                "Pauta Email_Enviado".split(),
+}
+
+MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+CSS_RESPONSIVO = """
+<style>
+:root { --navy: #10325A; --teal: #0E8FA8; --gold: #C89228; --surface: #F7FAFC; --border: rgba(16, 50, 90, 0.16); }
+.block-container { padding-top: 1.35rem; padding-bottom: 2.5rem; }
+.sidebar-brand { display: flex; align-items: center; gap: 12px; padding: 10px 12px; margin-bottom: 12px; border-radius: 12px; background: #FFFFFF; border: 1px solid rgba(16, 50, 90, 0.14); box-shadow: 0 2px 8px rgba(16, 50, 90, 0.05); }
+.sidebar-brand img { width: 52px; height: 52px; object-fit: contain; border-radius: 8px; background: #FFFFFF; flex-shrink: 0; }
+.sidebar-brand-title { font-weight: 700; font-size: 0.98rem; color: #10325A; line-height: 1.2; }
+.sidebar-brand-sub { font-size: 0.78rem; color: #4A607A; margin-top: 2px; }
+.hero-card { display: flex; align-items: center; gap: 20px; padding: 18px 22px; margin-bottom: 18px; border-radius: 16px; background: linear-gradient(125deg, #FFFFFF 0%, #F2F8FB 62%, #FDF8EE 100%); border: 1px solid rgba(16, 50, 90, 0.14); border-left: 6px solid #0E8FA8; box-shadow: 0 6px 20px rgba(16, 50, 90, 0.06); }
+.hero-logo-box { width: 86px; height: 86px; border-radius: 14px; background: #FFFFFF; border: 1px solid rgba(16, 50, 90, 0.12); display: flex; align-items: center; justify-content: center; padding: 6px; flex-shrink: 0; box-shadow: 0 3px 10px rgba(16, 50, 90, 0.05); }
+.hero-logo-box img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.hero-logo-fallback { width: 78px; height: 78px; border-radius: 14px; background: #EAF4F8; display: flex; align-items: center; justify-content: center; font-size: 2.2rem; flex-shrink: 0; }
+.hero-badge { display: inline-block; font-size: 0.74rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #0E8FA8; background: rgba(14, 143, 168, 0.11); padding: 3px 10px; border-radius: 999px; margin-bottom: 6px; }
+.hero-title { font-size: 1.65rem; font-weight: 800; color: #10325A; line-height: 1.2; margin-bottom: 4px; }
+.hero-sub { font-size: 0.95rem; color: #3E536B; line-height: 1.45; }
+[class*="st-key-painel_"] { border: 1px solid rgba(14, 143, 168, 0.28); border-top: 4px solid #C89228; border-radius: 14px; padding: 16px 18px; margin-bottom: 14px; background: #FFFFFF; box-shadow: 0 4px 14px rgba(16, 50, 90, 0.04); }
+.cmd-card { border: 1px solid rgba(16, 50, 90, 0.16); border-left: 4px solid #10325A; border-radius: 12px; padding: 13px 16px; margin-bottom: 10px; background: #FFFFFF; box-shadow: 0 2px 8px rgba(16, 50, 90, 0.04); transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease; }
+.cmd-card:hover { transform: translateY(-2px); border-color: #0E8FA8; border-left-color: #0E8FA8; box-shadow: 0 6px 16px rgba(14, 143, 168, 0.12); }
+.cmd-card a { text-decoration: none !important; color: #10325A !important; font-weight: 600; font-size: 0.98rem; display: block; line-height: 1.35; }
+div[data-testid="stDataFrame"] > div, div[data-testid="stDataEditor"] > div { overflow-x: auto !important; }
+@media (max-width: 768px) {
+    .block-container { padding-left: 0.9rem !important; padding-right: 0.9rem !important; padding-top: 1rem !important; }
+    .hero-card { flex-direction: column; align-items: flex-start; gap: 12px; padding: 14px 16px; }
+    .hero-logo-box { width: 72px; height: 72px; }
+    .hero-title { font-size: 1.35rem; }
+    h2 { font-size: 1.25rem !important; }
+    h3 { font-size: 1.1rem !important; }
+    div[data-testid="stHorizontalBlock"] { flex-direction: column !important; gap: 0.5rem !important; }
+    div[data-testid="stHorizontalBlock"] > div[data-testid="column"] { width: 100% !important; flex: 1 1 100% !important; min-width: 100% !important; }
+    .cmd-card { padding: 11px 13px; margin-bottom: 8px; }
+    .cmd-card a { font-size: 0.94rem; }
+    div[data-testid="stMetricValue"] { font-size: 1.35rem !important; }
+    button[kind="primary"], button[kind="secondary"], .stDownloadButton > button { width: 100% !important; }
+}
+</style>
+"""
+
+# ============================================================ IDENTIDADE VISUAL
+
+
+@st.cache_data(show_spinner=False)
+def logo_como_data_uri() -> str | None:
+    """Procura o logo (pasta atual ou do script) e o devolve embutido em base64."""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    for nome in CANDIDATOS_LOGO:
+        for caminho in (nome, os.path.join(base_dir, nome)):
+            if os.path.isfile(caminho):
+                mime = "image/png" if caminho.lower().endswith(".png") else "image/jpeg"
+                with open(caminho, "rb") as f_img:
+                    return f"data:{mime};base64,{base64.b64encode(f_img.read()).decode('ascii')}"
+    return None
+
+
+def renderizar_banner_apresentacao(titulo: str, subtitulo: str, badge: str = "Pós-Graduação"):
+    logo = logo_como_data_uri()
+    logo_html = (f'<div class="hero-logo-box"><img src="{logo}" alt="Logo do Sistema de Orientação" /></div>'
+                 if logo else '<div class="hero-logo-fallback">🎓</div>')
+    st.markdown(
+        f'<div class="hero-card">{logo_html}<div class="hero-content">'
+        f'<span class="hero-badge">{escape(badge)}</span><div class="hero-title">{escape(titulo)}</div>'
+        f'<div class="hero-sub">{escape(subtitulo)}</div></div></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def renderizar_logo_sidebar():
+    logo = logo_como_data_uri()
+    if logo:
+        st.sidebar.markdown(
+            f'<div class="sidebar-brand"><img src="{logo}" alt="Logo" /><div>'
+            '<div class="sidebar-brand-title">Gestão de Orientandos</div>'
+            '<div class="sidebar-brand-sub">Acompanhamento Acadêmico</div></div></div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.sidebar.markdown("### 🎓 Gestão de Orientandos")
+
+
+# ============================================================ UTILITÁRIOS
+
+
+def _txt(v) -> str:
+    """Texto limpo; None e NaN viram string vazia (evita 'nan' na tela)."""
+    return "" if v is None or pd.isna(v) else str(v).strip()
+
+
+def _inteiro(v, padrao: int = 0) -> int:
+    n = pd.to_numeric(v, errors="coerce")
+    return padrao if pd.isna(n) else int(n)
+
+
+def _bytes(obj) -> bytes:
+    buf = io.BytesIO()
+    obj.save(buf)
+    return buf.getvalue()
+
+
+def obter_regras_nivel(nivel: str) -> dict:
+    return REGRAS_CREDITOS.get(str(nivel).strip(), REGRAS_CREDITOS["Mestrado"])
+
+
+def normalizar_tipo_credito(tipo_val) -> str:
+    return MAPA_TIPO_CREDITO.get(_txt(tipo_val), "Eletivas / Validação")
+
+
+def normalizar_status_plano(val) -> str:
+    s = _txt(val).lower()
+    if "conclu" in s:
+        return "Concluído"
+    if "andamento" in s or "curso" in s:
+        return "Em andamento"
+    if "atras" in s:
+        return "Atrasado"
+    return "Não iniciado"
+
+
+def normalizar_progresso_pct(val) -> int:
+    num = pd.to_numeric(_txt(val).replace("%", ""), errors="coerce")
+    return 0 if pd.isna(num) else int(max(0, min(100, round(float(num)))))
+
+
+def nome_arquivo_seguro(nome_original: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", nome_original)
+
+
+def proximo_id(df: pd.DataFrame) -> int:
+    if df.empty or "ID" not in df.columns:
+        return 1
+    nums = pd.to_numeric(df["ID"], errors="coerce").dropna()
+    return int(nums.max()) + 1 if not nums.empty else 1
+
+
+def filtrar_matricula(df: pd.DataFrame, mat: str) -> pd.DataFrame:
+    return df[df["Matricula"].astype(str).str.strip() == mat]
+
+
+def aprovados(df: pd.DataFrame) -> pd.DataFrame:
+    """Registros oficiais (Aprovado, Oficial ou sem status)."""
+    mascara = df["Validacao_Status"].map(lambda v: _txt(v) in ("", "Aprovado", "Oficial")).astype(bool)
+    return df[mascara]
+
+
+def limite_prorrogacao(nivel: str) -> int:
+    return 24 if str(nivel).strip() == "Doutorado" else 12
+
+
+def calcular_previsao_conclusao(ano_entrada: int, nivel: str, meses_prorrog: int = 0) -> tuple[str, int]:
+    nivel = str(nivel).strip()
+    prorrog = max(0, min(int(meses_prorrog or 0), limite_prorrogacao(nivel)))
+    meses_base = 47 if nivel == "Doutorado" else 23
+    fim = datetime(int(ano_entrada), 3, 1) + relativedelta(months=meses_base + prorrog)
+    return fim.strftime("%m/%Y"), prorrog
+
+
+# ============================================================ BANCO DE DADOS (XLSX)
+
+
+def inicializar_banco():
+    os.makedirs(PASTA_PLANOS, exist_ok=True)
+    if not os.path.exists(ARQUIVO_DB):
+        with pd.ExcelWriter(ARQUIVO_DB, engine="openpyxl") as writer:
+            for aba, colunas in ESTRUTURA_ABAS.items():
+                pd.DataFrame(columns=colunas).to_excel(writer, sheet_name=aba, index=False)
+
+
+def recalcular_previsoes(df: pd.DataFrame) -> pd.DataFrame:
+    for idx, r in df.iterrows():
+        ano = pd.to_numeric(r.get("Ano_Entrada"), errors="coerce")
+        if pd.isna(ano):
+            continue
+        previsao, prorrog = calcular_previsao_conclusao(
+            int(ano), r.get("Nivel", "Mestrado"), _inteiro(r.get("Meses_Prorrogacao"))
+        )
+        df.at[idx, "Ano_Entrada"] = int(ano)
+        df.at[idx, "Meses_Prorrogacao"] = prorrog
+        df.at[idx, "Previsao_Conclusao"] = previsao
+    return df
+
+
+def _normalizar_tipos(df: pd.DataFrame) -> pd.DataFrame:
+    df["Tipo"] = df["Tipo"].apply(normalizar_tipo_credito)
+    return df
+
+
+NORMALIZADORES_ABA = {  # ajustes aplicados ao carregar e ao salvar edições diretas
+    "Orientandos": recalcular_previsoes,
+    "Creditos": _normalizar_tipos,
+    "Disciplinas_Ofertadas": _normalizar_tipos,
+}
+
+
+def normalizar_aba(aba: str, df: pd.DataFrame) -> pd.DataFrame:
+    return NORMALIZADORES_ABA[aba](df) if aba in NORMALIZADORES_ABA and not df.empty else df
+
+
+def carregar_dados() -> dict:
+    inicializar_banco()
+    xls = pd.ExcelFile(ARQUIVO_DB)
+    padroes = {"Validacao_Status": "Aprovado", "Origem_Registro": "Orientador"}
+    dados = {}
+    for aba, colunas in ESTRUTURA_ABAS.items():
+        if aba in xls.sheet_names:
+            df = pd.read_excel(xls, sheet_name=aba, dtype={"Matricula": str})
+            for col in colunas:
+                if col not in df.columns:
+                    df[col] = padroes.get(col)
+            df = df[colunas]
+        else:
+            df = pd.DataFrame(columns=colunas)
+        dados[aba] = normalizar_aba(aba, df)
+    return dados
+
+
+def salvar_dados(dados: dict):
+    os.makedirs(PASTA_PLANOS, exist_ok=True)
+    with pd.ExcelWriter(ARQUIVO_DB, engine="openpyxl") as writer:
+        for aba, df in dados.items():
+            df.to_excel(writer, sheet_name=aba, index=False)
+
+
+def adicionar_registros(dados: dict, aba: str, registros: list[dict]):
+    """Acrescenta linhas (com ID sequencial nas abas que têm ID) e grava o banco."""
+    base = proximo_id(dados[aba]) if "ID" in ESTRUTURA_ABAS[aba] else None
+    linhas = [({"ID": base + i} if base is not None else {}) | r for i, r in enumerate(registros)]
+    dados[aba] = pd.concat([dados[aba], pd.DataFrame(linhas)], ignore_index=True)
+    salvar_dados(dados)
+
+
+def registrar(dados: dict, aba: str, registro: dict, mensagem: str):
+    adicionar_registros(dados, aba, [registro])
+    st.success(mensagem)
+
+
+def salvar_anexo_plano(arquivo, matricula: str) -> str:
+    os.makedirs(PASTA_PLANOS, exist_ok=True)
+    nome = f"{matricula}_{datetime.now():%Y%m%d_%H%M%S}_{nome_arquivo_seguro(arquivo.name)}"
+    with open(os.path.join(PASTA_PLANOS, nome), "wb") as f_out:
+        f_out.write(arquivo.getvalue())
+    return nome
+
+
+def calcular_resumo_creditos(nivel: str, df_aluno: pd.DataFrame) -> dict:
+    regras = obter_regras_nivel(nivel)
+    validos = aprovados(df_aluno)
+    situacao = validos["Situacao"].astype(str).str.strip()
+    cred = pd.to_numeric(validos["Creditos"], errors="coerce").fillna(0)
+    concluido = situacao == "Concluído"
+
+    total_minimo = float(regras["total_minimo"])
+    total_vencido = float(cred[concluido].sum())
+    total_falta = max(0.0, total_minimo - total_vencido)
+
+    categorias, soma_faltas = {}, 0.0
+    for cat in CATEGORIAS_CREDITO:
+        venc = float(cred[concluido & (validos["Tipo"] == cat)].sum())
+        falta = max(0.0, float(regras[cat]) - venc)
+        soma_faltas += falta
+        categorias[cat] = {"vencido": venc, "meta": float(regras[cat]), "falta": falta}
+
+    return {
+        "total_minimo": total_minimo,
+        "total_vencido": total_vencido,
+        "total_falta": total_falta,
+        "total_em_curso": float(cred[situacao == "Em curso"].sum()),
+        "faltam_adicionais_total": max(0.0, total_falta - soma_faltas),
+        "categorias": categorias,
+    }
+
+
+# ============================================================ PLANO DE TRABALHO: MODELOS E IMPORTAÇÃO
+
+
+def _linhas_modelo() -> list[tuple]:
+    return [(c, ROTULOS_CAMPOS_PLANO[c], EXEMPLOS_PLANO[c]) for c in CAMPOS_PLANO_ESTRUTURADO]
+
+
+def gerar_modelo_excel_plano() -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Plano_Trabalho"
+    ws.append(["Campo", "Rotulo", "Valor"])
+    for linha in _linhas_modelo():
+        ws.append(list(linha))
+    return _bytes(wb)
+
+
+def gerar_modelo_docx_plano() -> bytes:
+    doc = docx.Document()
+    doc.add_heading("PLANO DE TRABALHO DE PÓS-GRADUAÇÃO (CIÊNCIA ABERTA / FAIR)", level=1)
+    doc.add_paragraph("Preencha a coluna 'Valor' para cada campo do plano de trabalho e faça o upload no sistema.")
+    tabela = doc.add_table(rows=1, cols=3)
+    for cel, titulo in zip(tabela.rows[0].cells, ("Campo", "Seção / Item", "Valor")):
+        cel.text = titulo
+    for linha in _linhas_modelo():
+        for cel, valor in zip(tabela.add_row().cells, linha):
+            cel.text = str(valor)
+    return _bytes(doc)
+
+
+def gerar_modelo_rdf_plano() -> bytes:
+    tags = "\n".join(f"    <pt:{c}>{escape(str(EXEMPLOS_PLANO[c]))}</pt:{c}>" for c in CAMPOS_PLANO_ESTRUTURADO)
+    rdf = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<rdf:RDF\n"
+        '    xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"\n'
+        '    xmlns:pt="http://example.org/plano-trabalho-pos#">\n\n'
+        '  <pt:PlanoTrabalho rdf:about="http://example.org/plano-trabalho-pos#plano-1">\n'
+        f"{tags}\n  </pt:PlanoTrabalho>\n\n"
+        "</rdf:RDF>\n"
+    )
+    return rdf.encode("utf-8")
+
+
+def _slug(texto) -> str:
+    t = unicodedata.normalize("NFKD", str(texto).strip().lower())
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", "_", t).strip("_")
+
+
+def _montar_mapa_chaves() -> dict:
+    """Aceita o nome do campo, o rótulo do modelo e alguns apelidos usados em versões anteriores."""
+    mapa = {}
+    for campo, rotulo in ROTULOS_CAMPOS_PLANO.items():
+        mapa[_slug(campo)] = mapa[_slug(rotulo)] = campo
+    mapa.update({
+        "titulo": "Titulo_Provisorio",
+        "programa_de_pos_graduacao_ppg": "PPG_Instituicao",
+        "coorientador_a_se_houver": "Coorientador",
+        "bolsa_financiamento_agencia": "Bolsa_Financiamento",
+        "referencial_teorico_hipotese": "Referencial_Teorico_Hipoteses",
+        "aspectos_eticos_e_legais_se_aplicavel": "Aspectos_Eticos_Legais",
+        "tipos_e_formatos_dos_dados": "Tipos_Formatos_Dados",
+        "repositorio_confiavel_e_identificador_persistente": "Repositorio_DOI",
+        "cronograma_de_execucao_semestres": "Cronograma_Semestres",
+        "progresso": "Progresso_Pct",
+    })
+    return mapa
+
+
+MAPA_CHAVES_PLANO = _montar_mapa_chaves()
+
+
+def _normalizar_chave_campo(texto) -> str | None:
+    return MAPA_CHAVES_PLANO.get(_slug(texto)) if texto else None
+
+
+def _registro_vazio() -> dict:
+    return {c: "" for c in CAMPOS_PLANO_ESTRUTURADO}
+
+
+def _limpar_df_plano_estruturado(df_bruto: pd.DataFrame) -> pd.DataFrame:
+    if df_bruto.empty:
+        return pd.DataFrame(columns=CAMPOS_PLANO_ESTRUTURADO)
+    df = df_bruto.reindex(columns=CAMPOS_PLANO_ESTRUTURADO).copy()
+    df["Progresso_Pct"] = df["Progresso_Pct"].apply(normalizar_progresso_pct)
+    df["Status"] = df["Status"].apply(normalizar_status_plano)
+    for col in CAMPOS_TEXTO_PLANO:
+        df[col] = df[col].fillna("").astype(str).str.strip()
+    return df[(df[CAMPOS_TEXTO_PLANO] != "").any(axis=1)].reset_index(drop=True)
+
+
+def _ler_plano_excel(raw: bytes):
+    xls = pd.ExcelFile(io.BytesIO(raw))
+    aba = "Plano_Trabalho" if "Plano_Trabalho" in xls.sheet_names else xls.sheet_names[0]
+    df = pd.read_excel(xls, sheet_name=aba)
+    cols = {str(c).strip().lower(): c for c in reversed(df.columns)}
+    if {"campo", "valor"} <= cols.keys():
+        reg = _registro_vazio()
+        for _, r in df.iterrows():
+            chave = _normalizar_chave_campo(r.get(cols["campo"]))
+            if chave:
+                reg[chave] = _txt(r.get(cols["valor"]))
+        df = pd.DataFrame([reg])
+    return df, f"do Excel (aba '{aba}')"
+
+
+def _ler_plano_docx(raw: bytes):
+    doc = docx.Document(io.BytesIO(raw))
+    reg = _registro_vazio()
+    for tabela in doc.tables:
+        for row in tabela.rows:
+            celulas = [c.text.strip() for c in row.cells]
+            if len(celulas) >= 2 and (chave := _normalizar_chave_campo(celulas[0])):
+                reg[chave] = celulas[-1]
+    for p in doc.paragraphs:
+        if ":" in p.text:
+            esq, dir_txt = p.text.strip().split(":", 1)
+            chave = _normalizar_chave_campo(esq)
+            if chave and not reg[chave]:
+                reg[chave] = dir_txt.strip()
+    return pd.DataFrame([reg]), "do documento Word (.docx)"
+
+
+def _ler_plano_rdf(raw: bytes):
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
+    root = etree.fromstring(raw, parser)
+    planos = []
+    for elem in root.iter():
+        if etree.QName(elem).localname.lower() in {"planotrabalho", "metaplano", "plano"}:
+            reg = _registro_vazio()
+            for filho in elem:
+                if chave := _normalizar_chave_campo(etree.QName(filho).localname):
+                    reg[chave] = (filho.text or "").strip()
+            planos.append(reg)
+    if not planos:
+        reg = _registro_vazio()
+        for elem in root.iter():
+            if chave := _normalizar_chave_campo(etree.QName(elem).localname):
+                reg[chave] = (elem.text or "").strip()
+        planos.append(reg)
+    return pd.DataFrame(planos), "do arquivo RDF"
+
+
+def _ler_plano_pdf(raw: bytes):
+    reader = PdfReader(io.BytesIO(raw))
+    reg, atual = _registro_vazio(), None
+    for pagina in reader.pages:
+        for linha in (pagina.extract_text() or "").splitlines():
+            linha = linha.strip()
+            if not linha:
+                continue
+            if ":" in linha:
+                esq, dir_txt = linha.split(":", 1)
+                if chave := _normalizar_chave_campo(esq):
+                    atual = chave
+                    reg[atual] = dir_txt.strip()
+                    continue
+            if atual:
+                reg[atual] = f"{reg[atual]}\n{linha}".strip()
+    return pd.DataFrame([reg]), "do PDF"
+
+
+LEITORES_PLANO = {
+    (".xlsx", ".xls"): _ler_plano_excel,
+    (".docx",): _ler_plano_docx,
+    (".rdf", ".xml"): _ler_plano_rdf,
+    (".pdf",): _ler_plano_pdf,
+}
+
+
+def extrair_itens_plano_arquivo(arquivo) -> tuple[pd.DataFrame, str]:
+    vazio = pd.DataFrame(columns=CAMPOS_PLANO_ESTRUTURADO)
+    nome = arquivo.name.lower()
+    leitor = next((f for exts, f in LEITORES_PLANO.items() if nome.endswith(exts)), None)
+    if leitor is None:
+        return vazio, "Formato não suportado para leitura automática. Use .xlsx, .docx, .rdf ou .pdf."
+    try:
+        bruto, origem = leitor(arquivo.getvalue())
+        df = _limpar_df_plano_estruturado(bruto)
+        return df, f"Extraído(s) {len(df)} plano(s) {origem}."
+    except Exception as exc:
+        return vazio, f"Erro ao interpretar o arquivo: {exc}"
+
+
+# ============================================================ E-MAIL E CALENDÁRIO
+
+
+def gerar_ics_reuniao(titulo: str, data_dt: date, hora_str: str, local: str, descricao: str) -> str:
+    try:
+        partes = str(hora_str).strip().split(":")
+        hh, mm = int(partes[0]), (int(partes[1]) if len(partes) > 1 else 0)
+    except Exception:
+        hh, mm = 14, 0
+    inicio = datetime(data_dt.year, data_dt.month, data_dt.day, hh, mm)
+    fim = inicio + timedelta(hours=1)
+    desc = str(descricao).replace("\r\n", "\\n").replace("\n", "\\n")
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Gestao Orientandos//PT\r\nBEGIN:VEVENT\r\n"
+        f"DTSTAMP:{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}\r\n"
+        f"DTSTART:{inicio:%Y%m%dT%H%M00}\r\nDTEND:{fim:%Y%m%dT%H%M00}\r\n"
+        f"SUMMARY:{titulo}\r\nLOCATION:{local}\r\nDESCRIPTION:{desc}\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+
+def enviar_email_smtp(destinatarios: list[str], assunto: str, corpo: str) -> tuple[bool, str]:
+    try:
+        cfg = dict(st.secrets.get("smtp", {}))
+    except Exception:
+        cfg = {}
+    host = cfg.get("host") or os.environ.get("SMTP_HOST", "")
+    port = int(cfg.get("port") or os.environ.get("SMTP_PORT", 587))
+    user = cfg.get("user") or os.environ.get("SMTP_USER", "")
+    senha = cfg.get("password") or os.environ.get("SMTP_PASS", "")
+    remetente = cfg.get("from_email") or os.environ.get("SMTP_FROM", user)
+
+    dest = [d.strip() for d in destinatarios if d and str(d).strip()]
+    if not dest:
+        return False, "Nenhum e-mail de destinatário informado."
+    if not (host and user and senha and remetente):
+        return False, ("SMTP não configurado em secrets/variáveis de ambiente. "
+                       "Use o link 'Abrir no cliente de e-mail' ou configure SMTP.")
+    try:
+        msg = EmailMessage()
+        msg["Subject"], msg["From"], msg["To"] = assunto, remetente, ", ".join(dest)
+        msg.set_content(corpo)
+        with smtplib.SMTP(host, port, timeout=15) as server:
+            server.starttls()
+            server.login(user, senha)
+            server.send_message(msg)
+        return True, "E-mail enviado com sucesso!"
+    except Exception as exc:
+        return False, f"Falha ao enviar e-mail: {exc}"
+
+
+# ============================================================ COMPONENTES: PLANO DE TRABALHO
+
+MODELOS_PLANO = [
+    ("📊 Modelo Excel (.xlsx)", gerar_modelo_excel_plano, "xlsx", MIME_XLSX),
+    ("📄 Modelo Word (.docx)", gerar_modelo_docx_plano, "docx", MIME_DOCX),
+    ("🕸️ Modelo RDF (.rdf)", gerar_modelo_rdf_plano, "rdf", "application/rdf+xml"),
+]
+
+
+def renderizar_downloads_modelos(prefixo_key: str):
+    st.markdown("#### 📥 Baixar Modelos Estruturados do Plano de Trabalho")
+    st.caption("Modelos com identificação, resumo/justificativa, objetivos, metodologia, diretrizes FAIR/Ciência Aberta, "
+               "cronograma, referências e assinaturas.")
+    for col, (rotulo, gerar, ext, mime) in zip(st.columns(3), MODELOS_PLANO):
+        col.download_button(label=rotulo, data=gerar(), file_name=f"modelo_plano_trabalho_pos.{ext}",
+                            mime=mime, key=f"dl_mod_{ext}_{prefixo_key}")
+
+
+def bloco_importacao_plano_arquivo(dados: dict, mat: str, padrao: dict, prefixo_key: str):
+    st.markdown("#### ⬆️ Upload de Plano Preenchido (Preenchimento Automático)")
+    arquivo = st.file_uploader("Envie o arquivo preenchido (.xlsx, .docx, .rdf ou .pdf)",
+                               type=["xlsx", "docx", "rdf", "pdf"], key=f"up_plano_auto_{prefixo_key}_{mat}")
+    if arquivo is None:
+        return
+    df_extraido, aviso = extrair_itens_plano_arquivo(arquivo)
+    st.info(aviso)
+    if df_extraido.empty:
+        return
+
+    st.caption("Confira ou ajuste os campos reconhecidos abaixo antes de preencher automaticamente "
+               "a seção do Plano de Trabalho:")
+    linha0 = df_extraido.iloc[0]
+    df_vert = pd.DataFrame([
+        {"Campo": c, "Seção / Item": ROTULOS_CAMPOS_PLANO[c], "Valor": _txt(linha0.get(c))}
+        for c in CAMPOS_PLANO_ESTRUTURADO
+    ])
+    df_editado = st.data_editor(df_vert, hide_index=True, key=f"prev_plano_{prefixo_key}_{mat}", **FULL)
+
+    if st.button("📥 Preencher Plano de Trabalho Automaticamente", key=f"btn_imp_plano_{prefixo_key}_{mat}"):
+        reg = _registro_vazio()
+        for _, r in df_editado.iterrows():
+            chave = _normalizar_chave_campo(r.get("Campo")) or _normalizar_chave_campo(r.get("Seção / Item"))
+            if chave:
+                reg[chave] = _txt(r.get("Valor"))
+        df_valido = _limpar_df_plano_estruturado(pd.DataFrame([reg]))
+        if df_valido.empty:
+            st.error("Preencha pelo menos um campo relevante do plano antes de importar.")
+            return
+        nome_salvo = salvar_anexo_plano(arquivo, mat)
+        registros = [
+            {"Matricula": mat, "Arquivo_Anexo": nome_salvo, **padrao, **{c: r[c] for c in CAMPOS_PLANO_ESTRUTURADO}}
+            for _, r in df_valido.iterrows()
+        ]
+        adicionar_registros(dados, "Plano_Trabalho", registros)
+        st.success("Plano de trabalho preenchido e salvo automaticamente!")
+        st.rerun()
+
+
+SECOES_FICHA_PLANO = [
+    ("**1. Identificação e Enquadramento**",
+     ["ORCID", "PPG_Instituicao", "Area_Linha_Pesquisa", "Orientador", "Coorientador", "Bolsa_Financiamento",
+      "Finalidade_Plano"]),
+    ("**2. Resumo, Justificativa e Objetivos**",
+     ["Resumo", "Justificativa_Relevancia", "Objetivo_Geral", "Objetivos_Especificos"]),
+    ("**3. Fundamentação Teórica, Metodologia e Ética**",
+     ["Referencial_Teorico_Hipoteses", "Metodologia", "Aspectos_Eticos_Legais"]),
+    ("**4. Disponibilização de Dados e Ciência Aberta (FAIR)**",
+     ["Tipos_Formatos_Dados", "Repositorio_DOI", "Metadados_Documentacao", "Licenciamento_Aberto",
+      "Prazo_Restricoes_LGPD"]),
+    ("**5. Atividades Complementares, Produtos, Cronograma, Referências e Assinaturas**",
+     ["Atividades_Formativas", "Produtos_Resultados_Esperados", "Cronograma_Semestres",
+      "Referencias_Bibliograficas", "Local_Data_Assinaturas", "Observacoes"]),
+]
+
+
+def _renderizar_ficha_plano_estruturado(item: pd.Series, mat: str, idx_key: str):
+    titulo = _txt(item.get("Titulo_Provisorio")) or "Plano de Trabalho de Pós-Graduação"
+    cab = f"🎯 {titulo} — {_txt(item.get('Status')) or 'Não iniciado'} ({normalizar_progresso_pct(item.get('Progresso_Pct'))}%)"
+    if finalidade := _txt(item.get("Finalidade_Plano")):
+        cab += f" | {finalidade}"
+    cab += f" [{_txt(item.get('Validacao_Status')) or 'Aprovado'}]"
+
+    with st.expander(cab, expanded=True):
+        for cabecalho, campos in SECOES_FICHA_PLANO:
+            st.markdown(cabecalho)
+            for c in campos:
+                val = _txt(item.get(c))
+                if not val:
+                    continue
+                if c == "Cronograma_Semestres":
+                    st.markdown("**Cronograma de execução:**")
+                    for linha in val.splitlines():
+                        if linha.strip():
+                            st.markdown(f"  - {linha.strip()}")
+                else:
+                    st.markdown(f"- **{ROTULOS_CAMPOS_PLANO[c]}:** {val}")
+
+        arq = _txt(item.get("Arquivo_Anexo"))
+        caminho = os.path.join(PASTA_PLANOS, arq)
+        if arq and os.path.exists(caminho):
+            with open(caminho, "rb") as f_anexo:
+                st.download_button(label=f"📎 Baixar Arquivo Anexado ({arq})", data=f_anexo.read(), file_name=arq,
+                                   key=f"dl_pt_{mat}_{item.get('ID', '')}_{idx_key}_{arq}")
+
+
+def _consolidar_etapas_cronograma(etapas: list[dict]) -> str:
+    linhas = []
+    for i, e in enumerate(etapas, start=1):
+        nome = (e.get("etapa") or f"Etapa {i}").strip()
+        ini, fim, ativ = ((e.get(k) or "").strip() for k in ("inicio", "fim", "atividade"))
+        if not (ini or fim or ativ):
+            continue
+        periodo = (f"de {ini} até {fim}" if ini and fim else f"a partir de {ini}" if ini
+                   else f"até {fim}" if fim else "")
+        cab = f"{nome} ({periodo})" if periodo else nome
+        linhas.append(f"{cab}: {ativ}" if ativ else cab)
+    return "\n".join(linhas)
+
+
+def _bloco_cronograma_duplicavel(key_prefix: str, mat: str) -> str:
+    state_key = f"etapas_cron_{key_prefix}_{mat}"
+    etapas = st.session_state.setdefault(state_key, [{"etapa": "Etapa 1", "inicio": "", "fim": "", "atividade": ""}])
+
+    st.markdown("#### 🗓️ Cronograma de Execução (Etapas Duplicáveis)")
+    st.caption("Preencha o período inicial e final de cada etapa, o que se pretende fazer e clique em "
+               "**Duplicar / Adicionar Etapa** até registrar a última etapa.")
+
+    c_add, c_rem = st.columns([1.5, 1.5])
+    if c_add.button("➕ Duplicar / Adicionar Etapa", key=f"btn_add_etapa_{key_prefix}_{mat}"):
+        etapas.append({"etapa": f"Etapa {len(etapas) + 1}", "inicio": etapas[-1].get("fim", ""),
+                       "fim": "", "atividade": ""})
+        st.rerun()
+    if len(etapas) > 1 and c_rem.button("➖ Remover Última Etapa", key=f"btn_rem_etapa_{key_prefix}_{mat}"):
+        etapas.pop()
+        st.rerun()
+
+    for i, e in enumerate(etapas):
+        sufixo = f"{key_prefix}_{mat}_{i}"
+        with st.container(border=True):
+            c1, c2, c3 = st.columns([1.4, 1.1, 1.1])
+            nome = c1.text_input("Etapa", value=e.get("etapa") or f"Etapa {i + 1}", key=f"et_nome_{sufixo}")
+            ini = c2.text_input("De (mês/ano)", value=e.get("inicio", ""), placeholder="ex.: 03/2026",
+                                key=f"et_ini_{sufixo}")
+            fim = c3.text_input("Até (mês/ano)", value=e.get("fim", ""), placeholder="ex.: 08/2026",
+                                key=f"et_fim_{sufixo}")
+            ativ = st.text_area("O que se pretende fazer nesta etapa", value=e.get("atividade", ""),
+                                placeholder="Descreva as atividades, entregas ou metas previstas para este período...",
+                                key=f"et_ativ_{sufixo}")
+            etapas[i] = {"etapa": nome, "inicio": ini, "fim": fim, "atividade": ativ}
+
+    consolidado = _consolidar_etapas_cronograma(etapas)
+    st.session_state[f"cron_consolidado_{key_prefix}_{mat}"] = consolidado
+    return consolidado
+
+
+# Formulário estruturado: seção -> linhas -> campos (campo, tipo, rótulo).
+# Tipos: "in" = text_input, "ta" = text_area, "sel" = selectbox, "sl" = slider.
+FORM_PLANO = [
+    ("#### 1. Identificação", [
+        [("Titulo_Provisorio", "in", "Título provisório*"), ("ORCID", "in", "ORCID")],
+        [("PPG_Instituicao", "in", "Programa de Pós-Graduação (PPG) / Instituição"),
+         ("Area_Linha_Pesquisa", "in", "Área de concentração e linha de pesquisa")],
+        [("Orientador", "in", "Orientador(a)"), ("Coorientador", "in", "Coorientador(a) (se houver)")],
+        [("Bolsa_Financiamento", "in", "Bolsa / Financiamento (Sem bolsa / Com bolsa — agência e vigência)"),
+         ("Finalidade_Plano", "sel", "Finalidade do plano")],
+    ]),
+    ("#### 2. Resumo, Justificativa e Objetivos", [
+        [("Resumo", "ta", "Resumo (tema, problema/hipótese, abordagem metodológica e resultados esperados)")],
+        [("Justificativa_Relevancia", "ta",
+          "Justificativa e relevância (aplicação/revisão no mestrado; contribuição original no doutorado)")],
+        [("Objetivo_Geral", "in", "Objetivo geral (iniciado por verbo no infinitivo)")],
+        [("Objetivos_Especificos", "ta", "Objetivos específicos (etapas mensuráveis)")],
+    ]),
+    ("#### 3. Fundamentação Teórica, Metodologia e Aspectos Éticos", [
+        [("Referencial_Teorico_Hipoteses", "ta", "Referencial teórico / Hipótese / Questões norteadoras")],
+        [("Metodologia", "ta", "Metodologia (delineamento, fontes/amostras, instrumentos, análise e validação)")],
+        [("Aspectos_Eticos_Legais", "ta", "Aspectos éticos e legais (CEP, CEUA, SISGEN ou autorizações, se aplicável)")],
+    ]),
+    ("#### 4. Disponibilização de Dados e Ciência Aberta (FAIR)", [
+        [("Tipos_Formatos_Dados", "ta", "Tipos e formatos dos dados (ex.: .csv, .txt, .json, .tiff, .py, .R)")],
+        [("Repositorio_DOI", "in",
+          "Repositório confiável e identificador persistente / DOI (ex.: Zenodo, SciELO Data, Figshare, GitHub)")],
+        [("Metadados_Documentacao", "ta", "Metadados e documentação (dicionário de variáveis, README.txt, padrões da área)")],
+        [("Licenciamento_Aberto", "in", "Licenciamento aberto (ex.: CC BY 4.0, MIT, GPL)"),
+         ("Prazo_Restricoes_LGPD", "in", "Prazo de abertura, restrições e LGPD (Lei nº 13.709/2018)")],
+    ]),
+    ("#### 5. Atividades Complementares, Produtos, Referências e Assinaturas", [
+        [("Atividades_Formativas", "ta",
+          "Atividades formativas do curso (créditos, proficiência, estágio docência, grupos/eventos)")],
+        [("Produtos_Resultados_Esperados", "ta",
+          "Produtos e resultados esperados (dissertação/tese, artigos/preprints, dados FAIR, software, relatórios)")],
+        [("Referencias_Bibliograficas", "ta", "Referências bibliográficas")],
+        [("Local_Data_Assinaturas", "in",
+          "Local, data e assinaturas (Cidade/UF, DD de mês de AAAA; discente e orientador(a))")],
+        [("Progresso_Pct", "sl", "Andamento geral (%)"), ("Status", "sel", "Status"),
+         ("Observacoes", "in", "Observações complementares")],
+    ]),
+]
+OPCOES_FORM_PLANO = {"Finalidade_Plano": FINALIDADES_PLANO, "Status": STATUS_PLANO_VALIDOS}
+
+
+def _widget_plano(alvo, campo: str, tipo: str, rotulo: str, padrao: str):
+    if tipo == "sel":
+        return alvo.selectbox(rotulo, OPCOES_FORM_PLANO[campo])
+    if tipo == "sl":
+        return alvo.slider(rotulo, min_value=0, max_value=100, value=0, step=5)
+    if tipo == "ta":
+        return alvo.text_area(rotulo)
+    return alvo.text_input(rotulo, value=padrao)
+
+
+def _formulario_plano_estruturado(dados: dict, mat: str, aluno_ref: pd.Series, padrao: dict,
+                                  rotulo_botao: str, key_prefix: str):
+    valores_padrao = {
+        "Titulo_Provisorio": _txt(aluno_ref.get("Projeto")),
+        **{c: EXEMPLOS_PLANO[c] for c in ("ORCID", "Bolsa_Financiamento", "Licenciamento_Aberto")},
+    }
+    valores = {}
+    with st.form(f"form_pt_estrut_{key_prefix}_{mat}"):
+        for titulo_secao, linhas in FORM_PLANO:
+            st.markdown(titulo_secao)
+            for linha in linhas:
+                colunas = st.columns(len(linha)) if len(linha) > 1 else [st]
+                for alvo, (campo, tipo, rotulo) in zip(colunas, linha):
+                    valores[campo] = _widget_plano(alvo, campo, tipo, rotulo, valores_padrao.get(campo, ""))
+        arquivo_up = st.file_uploader("Anexar arquivo do Plano de Trabalho (PDF, DOCX, XLSX, RDF, TXT)",
+                                      type=["pdf", "docx", "xlsx", "rdf", "txt"])
+        enviado = st.form_submit_button(rotulo_botao)
+
+    cronograma = _bloco_cronograma_duplicavel(key_prefix, mat)
+    if not enviado:
+        return
+
+    cron_atual = (st.session_state.get(f"cron_consolidado_{key_prefix}_{mat}") or cronograma).strip()
+    if not any((valores["Titulo_Provisorio"].strip(), valores["Resumo"].strip(),
+                valores["Objetivo_Geral"].strip(), cron_atual)):
+        st.error("Preencha ao menos o Título provisório, Resumo, Objetivo geral ou uma etapa do Cronograma.")
+        return
+
+    registro = {c: (v.strip() if isinstance(v, str) else v) for c, v in valores.items()}
+    registro["Progresso_Pct"] = int(registro["Progresso_Pct"])
+    registro |= {
+        "Matricula": mat,
+        "Cronograma_Semestres": cron_atual,
+        "Arquivo_Anexo": salvar_anexo_plano(arquivo_up, mat) if arquivo_up is not None else "",
+        **padrao,
+    }
+    adicionar_registros(dados, "Plano_Trabalho", [registro])
+    st.session_state.pop(f"etapas_cron_{key_prefix}_{mat}", None)
+    st.session_state.pop(f"cron_consolidado_{key_prefix}_{mat}", None)
+    st.success("Plano de trabalho salvo com sucesso!")
+    st.rerun()
+
+
+# ============================================================ PAINEL DO ORIENTANDO (SUGESTÕES)
+
+
+def _sug_plano(dados, mat, aluno):
+    renderizar_downloads_modelos(f"aluno_{mat}")
+    bloco_importacao_plano_arquivo(dados, mat, PENDENTE, f"aluno_{mat}")
+    st.markdown("#### Ou preencher o formulário estruturado diretamente")
+    _formulario_plano_estruturado(dados, mat, aluno, PENDENTE, "Enviar Plano de Trabalho para Validação", "aluno")
+
+
+def _sug_orientacao(dados, mat, aluno):
+    with st.form(f"sug_ori_{mat}"):
+        data = st.date_input("Data", datetime.today()).strftime("%d/%m/%Y")
+        avancos = st.text_area("Avanços realizados*")
+        pontos = st.text_area("Pontos discutidos / Dúvidas para orientação")
+        passos = st.text_area("Próximos passos propostos")
+        prazo = st.text_input("Prazo estimado")
+        if st.form_submit_button("Enviar Registro de Avanços"):
+            if not avancos.strip():
+                st.error("Descreva os avanços realizados.")
+            else:
+                registrar(dados, "Orientacoes", {
+                    "Matricula": mat, "Data": data, "Pauta_Avancos": avancos.strip(),
+                    "Orientacoes_Repassadas": pontos.strip(), "Proximos_Passos": passos.strip(),
+                    "Prazo": prazo.strip(), **PENDENTE}, "Registro enviado como 'Pendente validação'!")
+
+
+def _registro_credito(mat, codigo, tipo, descricao, creditos, semestre, situacao, padrao) -> dict:
+    return {"Matricula": mat, "Codigo_Disciplina": codigo, "Tipo": tipo, "Atividade_Disciplina": descricao,
+            "Creditos": float(creditos), "Semestre": semestre.strip(), "Situacao": situacao, **padrao}
+
+
+def _sug_credito(dados, mat, aluno):
+    with st.form(f"sug_cred_{mat}"):
+        tipo = st.selectbox("Categoria", CATEGORIAS_CREDITO)
+        codigo = st.text_input("Código da Disciplina (opcional)")
+        nome = st.text_input("Nome da Disciplina / Atividade*")
+        qtd = st.number_input("Créditos*", min_value=0.5, step=0.5, value=4.0)
+        semestre = st.text_input("Semestre (ex: 2026.2)")
+        situacao = st.selectbox("Situação pretendida", ["Concluído", "Em curso"])
+        if not dados["Disciplinas_Ofertadas"].empty:
+            st.caption("Dica: confira os códigos e créditos do catálogo do programa com seu orientador.")
+        if st.form_submit_button("Enviar Sugestão de Disciplina/Crédito"):
+            if not nome.strip():
+                st.error("Informe o nome da disciplina ou atividade.")
+            else:
+                registrar(dados, "Creditos",
+                          _registro_credito(mat, codigo.strip().upper(), tipo, nome.strip(), qtd, semestre,
+                                            situacao, PENDENTE),
+                          "Sugestão de crédito enviada como 'Pendente validação'!")
+
+
+def _sug_producao(dados, mat, aluno):
+    with st.form(f"sug_prod_{mat}"):
+        categoria = st.selectbox("Categoria", ["Científica", "Técnica"])
+        tipo = st.text_input("Tipo (Artigo, Trabalho em Evento, Capítulo, Software...)*")
+        titulo = st.text_input("Título*")
+        veiculo = st.text_input("Periódico / Evento / Instituição*")
+        status = st.selectbox("Status", ["Em elaboração", "Submetido", "Aceito", "Publicado"])
+        ano = st.number_input("Ano", min_value=2020, max_value=2035, value=2026)
+        doi = st.text_input("DOI ou Link")
+        if st.form_submit_button("Enviar Sugestão de Produção"):
+            if not titulo.strip() or not tipo.strip():
+                st.error("Informe Tipo e Título da produção.")
+            else:
+                registrar(dados, "Producoes", {
+                    "Matricula": mat, "Categoria": categoria, "Tipo_Veiculo": tipo.strip(), "Titulo": titulo.strip(),
+                    "Revista_Evento": veiculo.strip(), "Status": status, "Ano": int(ano), "Link_DOI": doi.strip(),
+                    **PENDENTE}, "Produção enviada como 'Pendente validação'!")
+
+
+def _sug_atividade(dados, mat, aluno):
+    with st.form(f"sug_ativ_{mat}"):
+        data = st.text_input("Data / Período*")
+        descricao = st.text_area("Descrição da Atividade realizada*")
+        horas = st.text_input("Carga Horária ou Créditos Equivalentes")
+        if st.form_submit_button("Enviar Registro de Atividade"):
+            if not descricao.strip():
+                st.error("Descreva a atividade realizada.")
+            else:
+                registrar(dados, "Atividades", {
+                    "Matricula": mat, "Data": data.strip(), "Descricao_Atividade": descricao.strip(),
+                    "Horas_Creditos": horas.strip(), **PENDENTE}, "Atividade enviada como 'Pendente validação'!")
+
+
+FORMULARIOS_ORIENTANDO = dict(zip(TOPICOS_ORIENTANDO, [
+    _sug_plano, _sug_orientacao, _sug_credito, _sug_producao, _sug_atividade,
+]))
+
+
+def renderizar_painel_rapido_orientando(mat: str):
+    """Painel de acesso rápido com os 5 tópicos em que o orientando pode inserir informações."""
+    key_topico = f"topico_ativo_orientando_{mat}"
+    st.session_state.setdefault(key_topico, TOPICOS_ORIENTANDO[0])
+
+    with st.container(key=f"painel_orientando_{mat}"):
+        st.subheader("🧭 Painel Inicial — Acesso Rápido a Comandos")
+        st.caption("Escolha um dos 5 tópicos abaixo para inserir informações "
+                   "(enviadas como **Pendente validação** para o orientador):")
+        for indices in (range(3), range(3, 5)):  # primeira linha com 3 botões, segunda com 2
+            for col, idx in zip(st.columns(len(indices)), indices):
+                topico = TOPICOS_ORIENTANDO[idx]
+                ativo = st.session_state[key_topico] == topico
+                if col.button(topico, key=f"btn_cmd_aluno_{mat}_{idx}", type="primary" if ativo else "secondary", **FULL):
+                    st.session_state[key_topico] = topico
+                    st.rerun()
+
+
+def renderizar_formulario_orientando(dados: dict, mat: str, aluno: pd.Series):
+    area = st.session_state.get(f"topico_ativo_orientando_{mat}", TOPICOS_ORIENTANDO[0])
+    st.markdown(f"### ✉️ Formulário Ativo: {area}")
+    FORMULARIOS_ORIENTANDO[area](dados, mat, aluno)
+
+
+# ============================================================ FICHA DO ORIENTANDO
+
+
+def exibir_painel_aluno(matricula, dados: dict, permitir_sugestao: bool = False):
+    mat = str(matricula).strip()
+    match = filtrar_matricula(dados["Orientandos"], mat)
+    if match.empty:
+        st.warning("Orientando não encontrado.")
+        return
+    aluno = match.iloc[0]
+
+    nivel = _txt(aluno.get("Nivel")) or "Mestrado"
+    ano = aluno.get("Ano_Entrada")
+    prorrog = _inteiro(aluno.get("Meses_Prorrogacao"))
+    previsao = _txt(aluno.get("Previsao_Conclusao"))
+    if not previsao and pd.notna(ano):
+        previsao, prorrog = calcular_previsao_conclusao(int(ano), nivel, prorrog)
+
+    renderizar_banner_apresentacao(
+        titulo=f"{aluno['Nome']}",
+        subtitulo=(f"{nivel} · Matrícula {aluno['Matricula']} · Entrada 03/{int(ano) if pd.notna(ano) else '—'} · "
+                   f"Previsão {previsao or '—'} · Status: {_txt(aluno['Status']) or 'Em andamento'}"),
+        badge="Portal do Orientando",
+    )
+    if projeto := _txt(aluno.get("Projeto")):
+        st.info(f"**Projeto:** {projeto}")
+
+    if permitir_sugestao:
+        renderizar_painel_rapido_orientando(mat)
+        renderizar_formulario_orientando(dados, mat, aluno)
+        st.divider()
+
+    cred_aluno = filtrar_matricula(dados["Creditos"], mat)
+    resumo = calcular_resumo_creditos(nivel, cred_aluno)
+
+    st.subheader(f"📊 Situação de Créditos Oficiais — {nivel}")
+    g1, g2, g3, g4 = st.columns(4)
+    g1.metric("Créditos Vencidos (Concluídos)", f"{resumo['total_vencido']:g} cr.")
+    g2.metric("Faltam p/ Carga Mínima", f"{resumo['total_falta']:g} cr.",
+              delta=f"Mínimo: {resumo['total_minimo']:g} cr.", delta_color="off")
+    g3.metric("Créditos Em Curso", f"{resumo['total_em_curso']:g} cr.")
+    g4.metric("Extras p/ Fechar Total", f"{resumo['faltam_adicionais_total']:g} cr.",
+              help="Créditos além dos mínimos de cada categoria necessários para atingir a carga mínima total do curso.")
+
+    st.markdown("#### Detalhamento por Categoria do Programa")
+    for col, cat in zip(st.columns(4), CATEGORIAS_CREDITO):
+        info = resumo["categorias"][cat]
+        with col:
+            st.markdown(f"**{cat}**")
+            st.metric(label="Vencidos / Mínimo", value=f"{info['vencido']:g} / {info['meta']:g}",
+                      delta=f"Faltam: {info['falta']:g} cr.", delta_color="inverse" if info["falta"] > 0 else "normal")
+
+    tabs = st.tabs(["📋 Plano de Trabalho", "🗣️ Orientações e Avanços", "📅 Bancas (Qualificação/Defesa)",
+                    "📚 Disciplinas e Créditos", "📝 Produção Científica e Técnica", "📌 Outras Atividades"])
+
+    with tabs[0]:
+        df_pt = filtrar_matricula(dados["Plano_Trabalho"], mat)
+        if df_pt.empty:
+            st.write("Nenhum plano de trabalho cadastrado ainda.")
+        else:
+            oficiais = aprovados(df_pt)
+            if not oficiais.empty:
+                media = float(pd.to_numeric(oficiais["Progresso_Pct"], errors="coerce").fillna(0).mean())
+                st.progress(min(max(media / 100.0, 0.0), 1.0), text=f"Progresso médio aprovado do plano: {media:.0f}%")
+            for idx, item in df_pt.iterrows():
+                _renderizar_ficha_plano_estruturado(item, mat, f"aluno_{idx}")
+
+    with tabs[1]:
+        df_ori = filtrar_matricula(dados["Orientacoes"], mat)
+        if df_ori.empty:
+            st.write("Nenhum registro de orientação lançado.")
+        for _, r in df_ori.iloc[::-1].iterrows():
+            with st.expander(f"📅 {_txt(r['Data'])} — Prazo: {_txt(r['Prazo'])} "
+                             f"[{_txt(r.get('Validacao_Status')) or 'Aprovado'}]", expanded=True):
+                st.markdown(f"**Avanços relatados:** {_txt(r['Pauta_Avancos'])}")
+                st.markdown(f"**Orientações repassadas:** {_txt(r['Orientacoes_Repassadas'])}")
+                st.markdown(f"**Próximos passos:** {_txt(r['Proximos_Passos'])}")
+
+    with tabs[2]:
+        df_ban = filtrar_matricula(dados["Bancas"], mat)
+        if df_ban.empty:
+            st.write("Nenhuma banca agendada.")
+        for _, row in df_ban.iterrows():
+            b = row.map(_txt)
+            st.markdown(f"### {b['Etapa']} — {b['Data']} às {b['Hora']}")
+            st.markdown(f"**Local / Link:** {b['Local_Link']} | **Resultado:** `{b['Resultado']}`")
+            st.markdown(f"- **Presidente:** {b['Membro_1_Presidente']}\n- **Membro 2:** {b['Membro_2']}\n"
+                        f"- **Membro 3:** {b['Membro_3']}\n- **Suplente:** {b['Membro_4_Suplente']}")
+            st.divider()
+
+    for tab, aba in zip(tabs[3:], ("Creditos", "Producoes", "Atividades")):
+        with tab:
+            st.dataframe(filtrar_matricula(dados[aba], mat).drop(columns=["ID", "Matricula"]), **FULL)
+
+
+# ============================================================ AÇÕES DO ORIENTADOR
+
+
+def selecionar_orientando(lista_alunos: dict, rotulo: str = "Orientando:", vazio: str = "Cadastre um orientando primeiro.",
+                          key=None):
+    """Mostra o seletor e devolve a matrícula, ou None quando não há orientandos."""
+    if not lista_alunos:
+        st.info(vazio)
+        return None
+    return lista_alunos[st.selectbox(rotulo, list(lista_alunos), key=key)]
+
+
+def acao_inicio(*_):
+    with st.container(key="painel_orientador"):
+        st.subheader("🧭 Painel Inicial — Acesso Rápido a Comandos")
+        st.caption("Selecione um comando abaixo para abrir diretamente a tarefa desejada.")
+        for i in range(0, len(COMANDOS_INICIAIS), 2):
+            for col, cmd in zip(st.columns(2), COMANDOS_INICIAIS[i:i + 2]):
+                col.markdown(f'<div class="cmd-card"><a href="?acao={quote(cmd)}" target="_self">'
+                             f'{COMANDOS.get(cmd, "▶️")} {cmd}</a></div>', unsafe_allow_html=True)
+
+
+ABAS_VALIDACAO = [
+    ("Plano_Trabalho", "📋 Plano de Trabalho"),
+    ("Orientacoes", "🗣️ Orientações e Avanços"),
+    ("Creditos", "📚 Disciplinas e Créditos"),
+    ("Producoes", "📝 Produção Científica e Técnica"),
+    ("Atividades", "📌 Outras Atividades"),
+]
+BOTOES_VALIDACAO = [
+    ("✅ Aprovar Registro", "ap", "Aprovado", st.success, "Registro aprovado!"),
+    ("❌ Rejeitar Registro", "rj", "Rejeitado", st.warning, "Registro marcado como Rejeitado."),
+]
+
+
+def acao_validar(dados, alunos, lista):
+    st.subheader("✅ Validação de Sugestões Enviadas pelos Orientandos")
+    total = 0
+    for aba, rotulo in ABAS_VALIDACAO:
+        df = dados[aba]
+        pend = df[df["Validacao_Status"].astype(str).str.strip() == "Pendente validação"]
+        if pend.empty:
+            continue
+        total += len(pend)
+        st.markdown(f"### {rotulo} ({len(pend)} pendente(s))")
+        for idx, r in pend.iterrows():
+            mat = str(r.get("Matricula", ""))
+            nomes = filtrar_matricula(alunos, mat)["Nome"]
+            nome = nomes.iloc[0] if not nomes.empty else "Orientando"
+            with st.expander(f"{nome} (Mat. {mat}) — ID #{r.get('ID', idx)}", expanded=True):
+                st.write({k: v for k, v in r.items()
+                          if k not in ("Validacao_Status", "Origem_Registro") and _txt(v)})
+                for col, (rot, pref, novo, aviso, msg) in zip(st.columns(2), BOTOES_VALIDACAO):
+                    if col.button(rot, key=f"{pref}_{aba}_{idx}"):
+                        dados[aba].at[idx, "Validacao_Status"] = novo
+                        salvar_dados(dados)
+                        aviso(msg)
+                        st.rerun()
+    if total == 0:
+        st.info("Não há sugestões pendentes de validação no momento.")
+
+
+def acao_reunioes(dados, alunos, lista):
+    st.subheader("🗓️ Calendário de Reuniões e Notificação por E-mail")
+    mat = selecionar_orientando(lista, "Selecione o orientando:")
+    if mat is None:
+        return
+    aluno = filtrar_matricula(alunos, mat).iloc[0]
+
+    with st.form("form_reuniao"):
+        c1, c2, c3 = st.columns(3)
+        data_reun = c1.date_input("Data da Reunião*", date.today())
+        hora = c2.text_input("Horário*", value="14:00")
+        local = c3.text_input("Local / Link da Sala*", value="Google Meet / Sala CIN")
+        e1, e2 = st.columns(2)
+        email_dest = e1.text_input("E-mail do Orientando*", value=_txt(aluno.get("Email")))
+        email_cc = e2.text_input("Seu E-mail (Cópia / Orientador)", value=EMAIL_ORIENTADOR_PADRAO)
+        pauta = st.text_area("Pauta / Observações da Reunião*")
+        enviar_agora = st.checkbox("Tentar enviar e-mail diretamente via SMTP ao salvar", value=False)
+
+        if st.form_submit_button("Agendar Reunião"):
+            if not pauta.strip():
+                st.error("Informe a pauta da reunião.")
+            else:
+                data_str = data_reun.strftime("%d/%m/%Y")
+                status_envio = "Não enviado"
+                if enviar_agora:
+                    ok, msg = enviar_email_smtp(
+                        [email_dest, email_cc],
+                        f"Reunião de Orientação — {aluno['Nome']} ({data_str} às {hora})",
+                        f"Olá, {aluno['Nome']},\n\nFoi agendada uma reunião de orientação:\n"
+                        f"- Data: {data_str}\n- Horário: {hora}\n- Local / Link: {local}\n"
+                        f"- Pauta: {pauta.strip()}\n\nAtenciosamente,\nOrientação Acadêmica")
+                    status_envio = "Enviado (SMTP)" if ok else "Pendente envio manual"
+                    (st.success if ok else st.warning)(msg)
+                adicionar_registros(dados, "Reunioes", [{
+                    "Matricula": mat, "Nome_Orientando": aluno["Nome"], "Email_Orientando": email_dest.strip(),
+                    "Email_Orientador": email_cc.strip(), "Data_Reuniao": data_str, "Hora": hora.strip(),
+                    "Local_Link": local.strip(), "Pauta": pauta.strip(), "Email_Enviado": status_envio}])
+                st.success(f"Reunião agendada para {data_str} às {hora}!")
+
+    st.markdown("### Reuniões Cadastradas, Calendário (.ics) e E-mail")
+    df_reun = dados["Reunioes"]
+    if df_reun.empty:
+        st.info("Nenhuma reunião agendada ainda.")
+    for idx, rn in df_reun.iloc[::-1].iterrows():
+        dt_str = _txt(rn.get("Data_Reuniao"))
+        try:
+            dt_obj = datetime.strptime(dt_str, "%d/%m/%Y").date()
+        except Exception:
+            dt_obj = date.today()
+        hora_r = _txt(rn.get("Hora")) or "14:00"
+        local_r, pauta_r = _txt(rn.get("Local_Link")), _txt(rn.get("Pauta"))
+        dest_r, cc_r = _txt(rn.get("Email_Orientando")), _txt(rn.get("Email_Orientador"))
+        nome_r = _txt(rn.get("Nome_Orientando"))
+
+        with st.expander(f"📅 {dt_str} às {hora_r} — {nome_r} ({_txt(rn.get('Email_Enviado'))})", expanded=True):
+            st.markdown(f"**Local / Link:** {local_r}")
+            st.markdown(f"**Pauta:** {pauta_r}")
+            st.markdown(f"**E-mails:** `{dest_r}`" + (f" | CC: `{cc_r}`" if cc_r else ""))
+
+            assunto = f"Reunião de Orientação ({dt_str} às {hora_r})"
+            corpo_mailto = (f"Olá {nome_r},\n\nReunião agendada para {dt_str} às {hora_r}.\n"
+                            f"Local/Link: {local_r}\nPauta: {pauta_r}\n")
+            mailto = (f"mailto:{quote(dest_r)}?subject={quote(assunto)}&body={quote(corpo_mailto)}"
+                      + (f"&cc={quote(cc_r)}" if cc_r else ""))
+            ics = gerar_ics_reuniao(f"Reunião - {nome_r or 'Orientando'}", dt_obj, hora_r, local_r, pauta_r)
+
+            b1, b2, b3 = st.columns(3)
+            b1.download_button("📆 Baixar Evento (.ics)", data=ics.encode("utf-8"), mime="text/calendar",
+                               file_name=f"reuniao_{_txt(rn.get('Matricula')) or 'al'}_{idx}.ics", key=f"ics_{idx}")
+            b2.markdown(f'<a href="{mailto}" target="_blank">✉️ Abrir E-mail Pronto</a>', unsafe_allow_html=True)
+            if b3.button("📤 Enviar E-mail Agora (SMTP)", key=f"send_smtp_{idx}"):
+                ok, msg = enviar_email_smtp(
+                    [dest_r, cc_r], assunto,
+                    f"Olá {nome_r},\n\nData: {dt_str}\nHora: {hora_r}\nLocal/Link: {local_r}\nPauta: {pauta_r}")
+                if ok:
+                    dados["Reunioes"].at[idx, "Email_Enviado"] = "Enviado (SMTP)"
+                    salvar_dados(dados)
+                    st.success(msg)
+                    st.rerun()
+                else:
+                    st.warning(msg)
+
+
+def acao_ficha(dados, alunos, lista):
+    st.subheader("🔎 Consultar Situação Completa do Orientando")
+    mat = selecionar_orientando(lista, "Selecione o orientando:", "Nenhum orientando cadastrado ainda.")
+    if mat is not None:
+        exibir_painel_aluno(mat, dados, permitir_sugestao=False)
+
+
+def acao_cadastro(dados, alunos, lista):
+    st.subheader("Cadastro Inicial do Orientando")
+    st.caption("Apenas Matrícula, Nome, E-mail, Nível e Ano de Entrada são obrigatórios. "
+               "Ingresso sempre em março e conclusão padrão em fevereiro (2 anos Mestrado / 4 anos Doutorado).")
+    with st.form("form_aluno"):
+        c1, c2, c3 = st.columns(3)
+        mat, nome, email = c1.text_input("Matrícula*"), c2.text_input("Nome Completo*"), c3.text_input("E-mail*")
+        c4, c5, c6 = st.columns(3)
+        nivel = c4.selectbox("Nível*", ["Mestrado", "Doutorado"])
+        ano = c5.number_input("Ano de Entrada (Março)*", min_value=2015, max_value=2040,
+                              value=datetime.today().year, step=1)
+        status = c6.selectbox("Status", ["Em andamento", "Qualificado", "Defendido", "Prorrogado", "Trancado"])
+        projeto = st.text_area("Título / Tema do Projeto (opcional)")
+
+        if st.form_submit_button("Salvar Orientando"):
+            if not (mat.strip() and nome.strip() and email.strip()):
+                st.error("Preencha Matrícula, Nome Completo e E-mail.")
+            elif mat.strip() in alunos["Matricula"].astype(str).str.strip().values:
+                st.error("Já existe um orientando cadastrado com essa matrícula.")
+            else:
+                previsao, _ = calcular_previsao_conclusao(int(ano), nivel, 0)
+                adicionar_registros(dados, "Orientandos", [{
+                    "Matricula": mat.strip(), "Nome": nome.strip(), "Email": email.strip(), "Nivel": nivel,
+                    "Ano_Entrada": int(ano), "Meses_Prorrogacao": 0, "Previsao_Conclusao": previsao,
+                    "Projeto": projeto.strip(), "Status": status}])
+                st.success(f"Orientando cadastrado! Previsão inicial de conclusão: {previsao}.")
+
+
+def acao_prorrogacao(dados, alunos, lista):
+    mat = selecionar_orientando(lista)
+    if mat is None:
+        return
+    idx = alunos.index[alunos["Matricula"].astype(str).str.strip() == mat][0]
+    atual = alunos.loc[idx]
+    nivel = str(atual["Nivel"])
+    ano = _inteiro(atual["Ano_Entrada"], datetime.today().year) or datetime.today().year
+    prorrog = _inteiro(atual.get("Meses_Prorrogacao"))
+    maximo = limite_prorrogacao(nivel)
+    previsao_regular, _ = calcular_previsao_conclusao(ano, nivel, 0)
+
+    st.info(f"**Nível:** {nivel} | **Entrada:** 03/{ano} | **Prazo regular (sem prorrogação):** {previsao_regular} | "
+            f"**Limite máximo de prorrogação:** {maximo} meses")
+    with st.form("form_prorrog"):
+        meses = st.number_input(f"Total de meses de prorrogação solicitados/concedidos (0 a {maximo})",
+                                min_value=0, max_value=maximo, value=min(prorrog, maximo), step=1)
+        if st.form_submit_button("Atualizar Previsão de Conclusão"):
+            nova, ok = calcular_previsao_conclusao(ano, nivel, int(meses))
+            dados["Orientandos"].at[idx, "Meses_Prorrogacao"] = ok
+            dados["Orientandos"].at[idx, "Previsao_Conclusao"] = nova
+            salvar_dados(dados)
+            st.success(f"Prorrogação salva ({ok} meses). Nova previsão de conclusão: {nova}.")
+
+
+def acao_catalogo(dados, alunos, lista):
+    st.subheader("Catálogo de Disciplinas Ofertadas")
+    with st.form("form_disc_cat"):
+        c1, c2, c3, c4 = st.columns([1.5, 3, 2, 1.2])
+        codigo, nome = c1.text_input("Código*"), c2.text_input("Nome da Disciplina*")
+        tipo = c3.selectbox("Tipo*", ["Obrigatórias", "Eletivas / Validação"])
+        creditos = c4.number_input("Créditos*", min_value=0.5, step=0.5, value=4.0)
+        if st.form_submit_button("Adicionar ao Catálogo"):
+            if not (codigo.strip() and nome.strip()):
+                st.error("Informe Código e Nome da Disciplina.")
+            else:
+                adicionar_registros(dados, "Disciplinas_Ofertadas", [{
+                    "Codigo": codigo.strip().upper(), "Nome_Disciplina": nome.strip(), "Tipo": tipo,
+                    "Creditos": float(creditos)}])
+                st.success("Disciplina adicionada ao catálogo!")
+
+    st.markdown("### Disciplinas Cadastradas")
+    editado = st.data_editor(dados["Disciplinas_Ofertadas"], num_rows="dynamic", key="editor_catalogo_disc", **FULL)
+    if st.button("Salvar Alterações do Catálogo"):
+        dados["Disciplinas_Ofertadas"] = _normalizar_tipos(editado)
+        salvar_dados(dados)
+        st.success("Catálogo atualizado!")
+
+
+def acao_creditos(dados, alunos, lista):
+    mat = selecionar_orientando(lista)
+    if mat is None:
+        return
+    aluno = filtrar_matricula(alunos, mat).iloc[0]
+    regras = obter_regras_nivel(aluno["Nivel"])
+    st.caption(f"Regras do **{aluno['Nivel']}** (mínimo {regras['total_minimo']:g} créditos): "
+               f"Obrigatórias ≥ {regras['Obrigatórias']:g} | Eletivas / Validação ≥ {regras['Eletivas / Validação']:g} | "
+               f"Atividades Complementares ≥ {regras['Atividades Complementares']:g} | "
+               f"Trabalho de Conclusão = {regras['Trabalho de Conclusão']:g}.")
+
+    catalogo = dados["Disciplinas_Ofertadas"]
+    origem = st.radio("Origem do lançamento:", [
+        "Disciplina do Catálogo",
+        "Créditos / Validação / Atividade Complementar / Trabalho de Conclusão"], horizontal=True)
+
+    if origem == "Disciplina do Catálogo":
+        if catalogo.empty:
+            st.warning("Nenhuma disciplina cadastrada no catálogo ainda. "
+                       "Cadastre em 'Catálogo de Disciplinas' ou use a segunda opção.")
+            return
+        opcoes = {f"[{r['Codigo']}] {r['Nome_Disciplina']} ({r['Tipo']} — {r['Creditos']} cr.)": idx
+                  for idx, r in catalogo.iterrows()}
+        disc = catalogo.loc[opcoes[st.selectbox("Selecione a disciplina:", list(opcoes))]]
+        tipo = normalizar_tipo_credito(disc["Tipo"])
+        with st.form("form_cred_cat"):
+            st.write(f"**Código:** `{disc['Codigo']}` | **Categoria:** `{tipo}` | "
+                     f"**Créditos da disciplina:** `{disc['Creditos']}`")
+            semestre = st.text_input("Semestre (ex: 2026.1)")
+            situacao = st.selectbox("Situação", ["Em curso", "Concluído"])
+            if st.form_submit_button("Registrar Disciplina para o Orientando"):
+                registrar(dados, "Creditos",
+                          _registro_credito(mat, disc["Codigo"], tipo, disc["Nome_Disciplina"], disc["Creditos"],
+                                            semestre, situacao, OFICIAL),
+                          "Disciplina lançada na ficha do orientando!")
+    else:
+        with st.form("form_cred_avulso"):
+            tipo = st.selectbox("Categoria do Crédito", CATEGORIAS_CREDITO)
+            codigo = st.text_input("Código (opcional)")
+            descricao = st.text_input("Descrição (Disciplina, Validação, Atividade Complementar ou "
+                                      "Trabalho de Conclusão)*")
+            qtd = st.number_input("Quantidade de Créditos*", min_value=0.5, step=0.5, value=2.0)
+            semestre = st.text_input("Semestre (ex: 2026.1)")
+            situacao = st.selectbox("Situação", ["Concluído", "Em curso"])
+            if st.form_submit_button("Adicionar Crédito"):
+                if not descricao.strip():
+                    st.error("Informe a descrição do lançamento.")
+                else:
+                    registrar(dados, "Creditos",
+                              _registro_credito(mat, codigo.strip().upper(), tipo, descricao.strip(), qtd,
+                                                semestre, situacao, OFICIAL),
+                              "Crédito registrado!")
+
+
+def acao_plano(dados, alunos, lista):
+    mat = selecionar_orientando(lista)
+    if mat is None:
+        return
+    aluno = filtrar_matricula(alunos, mat).iloc[0]
+
+    renderizar_downloads_modelos(f"admin_{mat}")
+    bloco_importacao_plano_arquivo(dados, mat, OFICIAL, f"admin_{mat}")
+    st.divider()
+    st.subheader("Novo Plano de Trabalho Estruturado")
+    _formulario_plano_estruturado(dados, mat, aluno, OFICIAL, "Salvar Plano de Trabalho Estruturado", "admin")
+
+    st.subheader("Planos Registrados e Acompanhamento")
+    df_pt = filtrar_matricula(dados["Plano_Trabalho"], mat)
+    if df_pt.empty:
+        st.info("Ainda não há planos de trabalho registrados para este orientando.")
+    for idx, item in df_pt.iterrows():
+        pct_atual, status_atual = normalizar_progresso_pct(item.get("Progresso_Pct")), _txt(item["Status"])
+        col_a, col_b, col_c = st.columns([3, 1.5, 1.5])
+        col_a.markdown(f"**{_txt(item.get('Titulo_Provisorio')) or 'Plano de Trabalho'}** — *{status_atual}*")
+        novo_pct = col_b.number_input("%", min_value=0, max_value=100, value=pct_atual, step=5,
+                                      key=f"pct_pt_{item['ID']}_{idx}")
+        novo_status = col_c.selectbox(
+            "Status", STATUS_PLANO_VALIDOS, key=f"st_pt_{item['ID']}_{idx}",
+            index=STATUS_PLANO_VALIDOS.index(status_atual) if status_atual in STATUS_PLANO_VALIDOS else 0)
+        if novo_pct != pct_atual or novo_status != status_atual:
+            dados["Plano_Trabalho"].at[idx, "Progresso_Pct"] = int(novo_pct)
+            dados["Plano_Trabalho"].at[idx, "Status"] = novo_status
+            salvar_dados(dados)
+            st.rerun()
+        _renderizar_ficha_plano_estruturado(item, mat, f"admin_{idx}")
+        st.divider()
+
+
+def acao_orientacao(dados, alunos, lista):
+    mat = selecionar_orientando(lista)
+    if mat is None:
+        return
+    with st.form("form_ori"):
+        data = st.date_input("Data da Reunião", datetime.today()).strftime("%d/%m/%Y")
+        avancos = st.text_area("Avanços apresentados pelo orientando")
+        repasse = st.text_area("Orientações e feedbacks repassados")
+        passos = st.text_area("Próximos passos / Entregas combinadas")
+        prazo = st.text_input("Prazo para próxima entrega (ex: 20/12/2026)")
+        if st.form_submit_button("Salvar Registro"):
+            registrar(dados, "Orientacoes", {
+                "Matricula": mat, "Data": data, "Pauta_Avancos": avancos, "Orientacoes_Repassadas": repasse,
+                "Proximos_Passos": passos, "Prazo": prazo, **OFICIAL}, "Orientação registrada!")
+
+
+def acao_producao(dados, alunos, lista):
+    mat = selecionar_orientando(lista)
+    if mat is None:
+        return
+    with st.form("form_prod"):
+        categoria = st.selectbox("Categoria", ["Científica", "Técnica"])
+        tipo = st.text_input("Tipo (Artigo, Trabalho em Evento, Capítulo, Software, Relatório Técnico...)")
+        titulo = st.text_input("Título da Produção")
+        veiculo = st.text_input("Periódico / Evento / Instituição")
+        status = st.selectbox("Status", ["Em elaboração", "Submetido", "Aceito", "Publicado"])
+        ano = st.number_input("Ano", min_value=2020, max_value=2035, value=2026)
+        doi = st.text_input("DOI ou Link")
+        if st.form_submit_button("Salvar Produção"):
+            registrar(dados, "Producoes", {
+                "Matricula": mat, "Categoria": categoria, "Tipo_Veiculo": tipo, "Titulo": titulo,
+                "Revista_Evento": veiculo, "Status": status, "Ano": ano, "Link_DOI": doi, **OFICIAL},
+                "Produção salva!")
+
+
+def acao_banca(dados, alunos, lista):
+    mat = selecionar_orientando(lista)
+    if mat is None:
+        return
+    with st.form("form_banca"):
+        etapa = st.selectbox("Etapa", ["Qualificação", "Defesa"])
+        c1, c2, c3 = st.columns(3)
+        data = c1.text_input("Data (DD/MM/AAAA)")
+        hora = c2.text_input("Hora (ex: 14:00)")
+        local = c3.text_input("Local ou Link da Sala Virtual")
+        m1 = st.text_input("Presidente da Banca")
+        m2 = st.text_input("Membro Titular 2 (Instituição)")
+        m3 = st.text_input("Membro Titular 3 (Instituição)")
+        m4 = st.text_input("Membro Suplente (Instituição)")
+        resultado = st.selectbox("Resultado", ["Agendada", "Aprovado", "Aprovado com reformulações", "Reprovado"])
+        if st.form_submit_button("Salvar Banca"):
+            registrar(dados, "Bancas", {
+                "Matricula": mat, "Etapa": etapa, "Data": data, "Hora": hora, "Local_Link": local,
+                "Membro_1_Presidente": m1, "Membro_2": m2, "Membro_3": m3, "Membro_4_Suplente": m4,
+                "Resultado": resultado}, "Dados da banca salvos!")
+
+
+def acao_atividade(dados, alunos, lista):
+    mat = selecionar_orientando(lista)
+    if mat is None:
+        return
+    with st.form("form_ativ"):
+        data = st.text_input("Data / Período")
+        descricao = st.text_area("Descrição da Atividade (Estágio docência, organização de evento, etc.)")
+        horas = st.text_input("Carga Horária ou Créditos Equivalentes")
+        if st.form_submit_button("Salvar Atividade"):
+            registrar(dados, "Atividades", {
+                "Matricula": mat, "Data": data, "Descricao_Atividade": descricao, "Horas_Creditos": horas,
+                **OFICIAL}, "Atividade registrada!")
+
+
+def acao_editar_tabelas(dados, alunos, lista):
+    aba = st.selectbox("Selecione a aba para editar/excluir linhas:", list(ESTRUTURA_ABAS))
+    editado = st.data_editor(dados[aba], num_rows="dynamic", **FULL)
+    if st.button("Salvar Alterações na Tabela"):
+        dados[aba] = normalizar_aba(aba, editado)
+        salvar_dados(dados)
+        st.success(f"Aba '{aba}' atualizada!")
+
+
+ACOES_ORIENTADOR = {
+    "Início (Painel de Comandos)": acao_inicio,
+    "Validar Sugestões dos Orientandos": acao_validar,
+    "Calendário e E-mail de Reuniões": acao_reunioes,
+    "Visualizar Ficha de Orientando": acao_ficha,
+    "Cadastrar Novo Orientando": acao_cadastro,
+    "Registrar Prorrogação de Prazo": acao_prorrogacao,
+    "Catálogo de Disciplinas": acao_catalogo,
+    "Lançar Disciplina / Créditos": acao_creditos,
+    "Plano de Trabalho (Upload e Acompanhamento)": acao_plano,
+    "Registrar Orientação / Avanços": acao_orientacao,
+    "Registrar Produção Científica/Técnica": acao_producao,
+    "Agendar / Atualizar Banca": acao_banca,
+    "Registrar Atividade Realizada": acao_atividade,
+    "Editar Tabelas Diretamente": acao_editar_tabelas,
+}
+
+
+# ============================================================ PÁGINAS
+
+
+def portal_orientando(dados: dict):
+    renderizar_banner_apresentacao(
+        titulo="Portal do Orientando",
+        subtitulo="Consulte seu percurso acadêmico e envie sugestões nos 5 tópicos habilitados para validação do orientador.",
+        badge="Acesso Discente",
+    )
+    col1, col2 = st.columns(2)
+    mat_input, email_input = col1.text_input("Matrícula"), col2.text_input("E-mail")
+
+    if st.button("Consultar Meus Dados", type="primary"):
+        mat_limpa = mat_input.strip()
+        st.session_state["aluno_logado_mat"] = mat_limpa
+        st.session_state["aluno_logado_email"] = email_input.lower().strip()
+        st.session_state[f"topico_ativo_orientando_{mat_limpa}"] = TOPICOS_ORIENTANDO[0]
+
+    mat = st.session_state.get("aluno_logado_mat", "")
+    email = st.session_state.get("aluno_logado_email", "")
+    if not (mat or email):
+        renderizar_painel_rapido_orientando("visitante")
+        st.info("Informe sua **Matrícula** e **E-mail** acima e clique em **Consultar Meus Dados** "
+                "para abrir o painel completo do orientando.")
+        return
+    df = dados["Orientandos"]
+    achou = df[(df["Matricula"].astype(str).str.strip() == mat)
+               & (df["Email"].astype(str).str.lower().str.strip() == email)]
+    if achou.empty:
+        st.error("Matrícula ou e-mail não encontrados. Verifique os dados com seu orientador.")
+    else:
+        exibir_painel_aluno(mat, dados, permitir_sugestao=True)
+
+
+def painel_orientador(dados: dict):
+    if not st.session_state["autenticado_orientador"]:
+        renderizar_banner_apresentacao(
+            titulo="Acesso do Orientador",
+            subtitulo="Entre com sua senha para abrir o Painel Inicial — Acesso Rápido a Comandos e gerenciar orientações.",
+            badge="Gestão Acadêmica",
+        )
+        senha = st.text_input("Digite a senha do orientador", type="password")
+        if st.button("Entrar no Painel", type="primary"):
+            if hmac.compare_digest(senha.encode(), SENHA_ORIENTADOR.encode()):
+                st.session_state["autenticado_orientador"] = True
+                st.session_state["acao_selecionada"] = MENU_ORIENTADOR[0]
+                st.query_params["acao"] = MENU_ORIENTADOR[0]
+                st.rerun()
+            else:
+                st.error("Senha incorreta. Tente novamente.")
+        st.stop()
+
+    if st.sidebar.button("Sair do Modo Orientador"):
+        st.session_state["autenticado_orientador"] = False
+        st.session_state["acao_selecionada"] = MENU_ORIENTADOR[0]
+        st.rerun()
+
+    renderizar_banner_apresentacao(
+        titulo="Painel do Orientador",
+        subtitulo="Acompanhamento de planos de trabalho, créditos, bancas, reuniões e validação de sugestões discentes.",
+        badge="Coordenação e Orientação",
+    )
+
+    st.session_state.setdefault("acao_selecionada", MENU_ORIENTADOR[0])
+    acao_query = st.query_params.get("acao")
+    if acao_query in MENU_ORIENTADOR:
+        st.session_state["acao_selecionada"] = acao_query
+
+    acao = st.sidebar.selectbox("O que deseja fazer?", MENU_ORIENTADOR,
+                                index=MENU_ORIENTADOR.index(st.session_state["acao_selecionada"]),
+                                key="selectbox_acao_orientador")
+    if acao != st.session_state["acao_selecionada"]:
+        st.session_state["acao_selecionada"] = acao
+        st.query_params["acao"] = acao
+
+    alunos = dados["Orientandos"]
+    lista = {f"{r['Nome']} ({r['Matricula']})": str(r["Matricula"]) for _, r in alunos.iterrows()}
+    ACOES_ORIENTADOR[acao](dados, alunos, lista)
+
+    if os.path.exists(ARQUIVO_DB):
+        with open(ARQUIVO_DB, "rb") as f:
+            st.sidebar.download_button(label="📥 Baixar Backup (.xlsx)", data=f,
+                                      file_name="controle_orientandos_backup.xlsx", mime=MIME_XLSX)
+
+
+# ============================================================ PONTO DE ENTRADA
+st.markdown(CSS_RESPONSIVO, unsafe_allow_html=True)
+_dados = carregar_dados()
+st.session_state.setdefault("autenticado_orientador", False)
+
+renderizar_logo_sidebar()
+if st.sidebar.radio("Selecione o modo de acesso:", ["Sou Orientando (Consulta)", "Sou Orientador (Gestão)"]) \
+        == "Sou Orientando (Consulta)":
+    portal_orientando(_dados)
+else:
+    painel_orientador(_dados)
