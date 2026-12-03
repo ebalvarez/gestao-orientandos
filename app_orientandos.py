@@ -1271,10 +1271,12 @@ def selecionar_orientando(lista_alunos: dict, rotulo: str = "Orientando:", vazio
 
 
 def _abrir_acao_orientador(cmd: str):
+    if cmd not in MENU_ORIENTADOR:
+        cmd = MENU_ORIENTADOR[0]
     st.session_state["autenticado_orientador"] = True
     st.session_state["modo_acesso"] = "Sou Orientador (Gestão)"
     st.session_state["acao_selecionada"] = cmd
-    st.session_state["selectbox_acao_orientador"] = cmd
+    st.session_state["_sync_acao_orientador"] = cmd
 
 
 def acao_inicio(*_):
@@ -1731,8 +1733,11 @@ def painel_orientador(dados: dict):
             if hmac.compare_digest(senha.encode("utf-8"), SENHA_ORIENTADOR.strip().encode("utf-8")):
                 st.session_state["autenticado_orientador"] = True
                 st.session_state["modo_acesso"] = "Sou Orientador (Gestão)"
-                st.session_state.setdefault("acao_selecionada", MENU_ORIENTADOR[0])
-                st.session_state["selectbox_acao_orientador"] = st.session_state["acao_selecionada"]
+                acao_inicial = st.session_state.get("acao_selecionada", MENU_ORIENTADOR[0])
+                if acao_inicial not in MENU_ORIENTADOR:
+                    acao_inicial = MENU_ORIENTADOR[0]
+                st.session_state["acao_selecionada"] = acao_inicial
+                st.session_state["_sync_acao_orientador"] = acao_inicial
                 st.rerun()
             else:
                 st.error("Senha incorreta. Tente novamente.")
@@ -1741,7 +1746,7 @@ def painel_orientador(dados: dict):
     if st.sidebar.button("Sair do Modo Orientador", key="btn_sair_orientador"):
         st.session_state["autenticado_orientador"] = False
         st.session_state["acao_selecionada"] = MENU_ORIENTADOR[0]
-        st.session_state["selectbox_acao_orientador"] = MENU_ORIENTADOR[0]
+        st.session_state["_sync_acao_orientador"] = MENU_ORIENTADOR[0]
         st.rerun()
 
     renderizar_banner_apresentacao(
@@ -1750,10 +1755,16 @@ def painel_orientador(dados: dict):
         badge="Coordenação e Orientação",
     )
 
-    acao_alvo = st.session_state.get("acao_selecionada", MENU_ORIENTADOR[0])
-    if acao_alvo not in MENU_ORIENTADOR:
-        acao_alvo = MENU_ORIENTADOR[0]
-    st.session_state["selectbox_acao_orientador"] = acao_alvo
+    # Aplica sincronização externa (ex.: clique em botão do painel inicial) apenas uma vez,
+    # antes de instanciar o selectbox, para que a barra lateral continue livre para navegar.
+    sync_alvo = st.session_state.pop("_sync_acao_orientador", None)
+    if sync_alvo in MENU_ORIENTADOR:
+        st.session_state["selectbox_acao_orientador"] = sync_alvo
+
+    if st.session_state.get("selectbox_acao_orientador") not in MENU_ORIENTADOR:
+        st.session_state["selectbox_acao_orientador"] = st.session_state.get("acao_selecionada", MENU_ORIENTADOR[0])
+        if st.session_state["selectbox_acao_orientador"] not in MENU_ORIENTADOR:
+            st.session_state["selectbox_acao_orientador"] = MENU_ORIENTADOR[0]
 
     acao = st.sidebar.selectbox(
         "O que deseja fazer?",
@@ -1761,6 +1772,14 @@ def painel_orientador(dados: dict):
         key="selectbox_acao_orientador",
     )
     st.session_state["acao_selecionada"] = acao
+
+    if acao != MENU_ORIENTADOR[0]:
+        st.button(
+            "⬅️ Voltar ao Painel Inicial",
+            key="btn_voltar_painel_inicial",
+            on_click=_abrir_acao_orientador,
+            args=(MENU_ORIENTADOR[0],),
+        )
 
     alunos = dados["Orientandos"]
     lista = {f"{r['Nome']} ({r['Matricula']})": str(r["Matricula"]) for _, r in alunos.iterrows()}
