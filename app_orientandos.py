@@ -765,7 +765,7 @@ def gerar_ics_reuniao(titulo: str, data_dt: date, hora_str: str, local: str, des
     )
 
 
-def enviar_email_smtp(destinatarios: list[str], assunto: str, corpo: str) -> tuple[bool, str]:
+def _obter_config_smtp() -> tuple[str, int, str, str, str]:
     try:
         cfg = dict(st.secrets.get("smtp", {}))
     except Exception:
@@ -775,16 +775,26 @@ def enviar_email_smtp(destinatarios: list[str], assunto: str, corpo: str) -> tup
     user = cfg.get("user") or os.environ.get("SMTP_USER", "")
     senha = cfg.get("password") or os.environ.get("SMTP_PASS", "")
     remetente = cfg.get("from_email") or os.environ.get("SMTP_FROM", user)
+    return host, port, user, senha, remetente
 
+
+def enviar_email_smtp(destinatarios: list[str], assunto: str, corpo: str, bcc: list[str] | None = None) -> tuple[bool, str]:
+    host, port, user, senha, remetente = _obter_config_smtp()
     dest = [d.strip() for d in destinatarios if d and str(d).strip()]
-    if not dest:
+    ocultos = [b.strip() for b in (bcc or []) if b and str(b).strip()]
+
+    if not dest and not ocultos:
         return False, "Nenhum e-mail de destinatário informado."
     if not (host and user and senha and remetente):
         return False, ("SMTP não configurado em secrets/variáveis de ambiente. "
-                       "Use o link 'Abrir no cliente de e-mail' ou configure SMTP.")
+                       "Use o link 'Abrir E-mail Pronto' ou configure SMTP.")
     try:
         msg = EmailMessage()
-        msg["Subject"], msg["From"], msg["To"] = assunto, remetente, ", ".join(dest)
+        msg["Subject"] = assunto
+        msg["From"] = remetente
+        msg["To"] = ", ".join(dest) if dest else remetente
+        if ocultos:
+            msg["Bcc"] = ", ".join(ocultos)
         msg.set_content(corpo)
         with smtplib.SMTP(host, port, timeout=15) as server:
             server.starttls()
@@ -793,6 +803,47 @@ def enviar_email_smtp(destinatarios: list[str], assunto: str, corpo: str) -> tup
         return True, "E-mail enviado com sucesso!"
     except Exception as exc:
         return False, f"Falha ao enviar e-mail: {exc}"
+
+
+def enviar_lote_personalizado_smtp(
+    itens: list[tuple[str, str]],
+    assunto: str,
+    modelo_corpo: str,
+    email_cc: str = "",
+) -> tuple[int, list[str]]:
+    """Envia um e-mail individual por orientando (substituindo {nome}) na mesma sessão SMTP."""
+    host, port, user, senha, remetente = _obter_config_smtp()
+    if not (host and user and senha and remetente):
+        return 0, ["SMTP não configurado em secrets/variáveis de ambiente."]
+
+    enviados = 0
+    erros = []
+    cc_limpo = email_cc.strip()
+    try:
+        with smtplib.SMTP(host, port, timeout=20) as server:
+            server.starttls()
+            server.login(user, senha)
+            for nome, email_dest in itens:
+                email_limpo = email_dest.strip()
+                if not email_limpo:
+                    erros.append(f"{nome}: sem e-mail cadastrado")
+                    continue
+                try:
+                    msg = EmailMessage()
+                    msg["Subject"] = assunto
+                    msg["From"] = remetente
+                    msg["To"] = email_limpo
+                    if cc_limpo:
+                        msg["Cc"] = cc_limpo
+                    corpo = modelo_corpo.replace("{nome}", nome)
+                    msg.set_content(corpo)
+                    server.send_message(msg)
+                    enviados += 1
+                except Exception as exc_item:
+                    erros.append(f"{nome} ({email_limpo}): {exc_item}")
+    except Exception as exc_conn:
+        erros.append(f"Falha na conexão SMTP: {exc_conn}")
+    return enviados, erros
 
 
 # ============================================================ COMPONENTES: PLANO DE TRABALHO
@@ -1336,42 +1387,187 @@ def acao_validar(dados, alunos, lista):
 
 def acao_reunioes(dados, alunos, lista):
     st.subheader("🗓️ Calendário de Reuniões e Notificação por E-mail")
-    mat = selecionar_orientando(lista, "Selecione o orientando:")
-    if mat is None:
+    if not lista:
+        st.info("Cadastre um orientando primeiro.")
         return
-    aluno = filtrar_matricula(alunos, mat).iloc[0]
 
-    with st.form("form_reuniao"):
-        c1, c2, c3 = st.columns(3)
-        data_reun = c1.date_input("Data da Reunião*", date.today())
-        hora = c2.text_input("Horário*", value="14:00")
-        local = c3.text_input("Local / Link da Sala*", value="Google Meet / Sala CIN")
-        e1, e2 = st.columns(2)
-        email_dest = e1.text_input("E-mail do Orientando*", value=_txt(aluno.get("Email")))
-        email_cc = e2.text_input("Seu E-mail (Cópia / Orientador)", value=EMAIL_ORIENTADOR_PADRAO)
-        pauta = st.text_area("Pauta / Observações da Reunião*")
-        enviar_agora = st.checkbox("Tentar enviar e-mail diretamente via SMTP ao salvar", value=False)
+    escopo = st.radio(
+        "Destinatários da reunião ou comunicado:",
+        ["Individual (1 orientando)", "Coletivo / Em Lote (vários ou todos os orientandos)"],
+        horizontal=True,
+        key="radio_escopo_reuniao",
+    )
 
-        if st.form_submit_button("Agendar Reunião"):
-            if not pauta.strip():
-                st.error("Informe a pauta da reunião.")
+    if escopo.startswith("Individual"):
+        mat = selecionar_orientando(lista, "Selecione o orientando:", key="sel_reuniao_ind")
+        if mat is None:
+            return
+        aluno = filtrar_matricula(alunos, mat).iloc[0]
+
+        with st.form("form_reuniao"):
+            c1, c2, c3 = st.columns(3)
+            data_reun = c1.date_input("Data da Reunião*", date.today())
+            hora = c2.text_input("Horário*", value="14:00")
+            local = c3.text_input("Local / Link da Sala*", value="Google Meet / Sala CIN")
+            e1, e2 = st.columns(2)
+            email_dest = e1.text_input("E-mail do Orientando*", value=_txt(aluno.get("Email")))
+            email_cc = e2.text_input("Seu E-mail (Cópia / Orientador)", value=EMAIL_ORIENTADOR_PADRAO)
+            pauta = st.text_area("Pauta / Observações da Reunião*")
+            enviar_agora = st.checkbox("Tentar enviar e-mail diretamente via SMTP ao salvar", value=False)
+
+            if st.form_submit_button("Agendar Reunião"):
+                if not pauta.strip():
+                    st.error("Informe a pauta da reunião.")
+                else:
+                    data_str = data_reun.strftime("%d/%m/%Y")
+                    status_envio = "Não enviado"
+                    if enviar_agora:
+                        ok, msg = enviar_email_smtp(
+                            [email_dest, email_cc],
+                            f"Reunião de Orientação — {aluno['Nome']} ({data_str} às {hora})",
+                            f"Olá, {aluno['Nome']},\n\nFoi agendada uma reunião de orientação:\n"
+                            f"- Data: {data_str}\n- Horário: {hora}\n- Local / Link: {local}\n"
+                            f"- Pauta: {pauta.strip()}\n\nAtenciosamente,\nOrientação Acadêmica",
+                        )
+                        status_envio = "Enviado (SMTP)" if ok else "Pendente envio manual"
+                        (st.success if ok else st.warning)(msg)
+                    adicionar_registros(dados, "Reunioes", [{
+                        "Matricula": mat,
+                        "Nome_Orientando": aluno["Nome"],
+                        "Email_Orientando": email_dest.strip(),
+                        "Email_Orientador": email_cc.strip(),
+                        "Data_Reuniao": data_str,
+                        "Hora": hora.strip(),
+                        "Local_Link": local.strip(),
+                        "Pauta": pauta.strip(),
+                        "Email_Enviado": status_envio,
+                    }])
+                    st.success(f"Reunião agendada para {data_str} às {hora}!")
+    else:
+        st.markdown("#### 📣 Envio Coletivo / Em Lote")
+        todos = st.checkbox("Enviar para todos os orientandos cadastrados", value=True, key="chk_todos_orientandos")
+        rotulos_todos = list(lista.keys())
+        if todos:
+            selecionados = rotulos_todos
+            st.caption(f"**{len(selecionados)} orientando(s)** selecionado(s) automaticamente.")
+        else:
+            selecionados = st.multiselect(
+                "Escolha os orientandos destinatários:",
+                rotulos_todos,
+                default=rotulos_todos,
+                key="ms_orientandos_lote",
+            )
+
+        alunos_alvo = []
+        sem_email = []
+        for rot in selecionados:
+            m = lista[rot]
+            row_al = filtrar_matricula(alunos, m).iloc[0]
+            em = _txt(row_al.get("Email"))
+            if em:
+                alunos_alvo.append((m, _txt(row_al["Nome"]), em))
             else:
-                data_str = data_reun.strftime("%d/%m/%Y")
-                status_envio = "Não enviado"
-                if enviar_agora:
-                    ok, msg = enviar_email_smtp(
-                        [email_dest, email_cc],
-                        f"Reunião de Orientação — {aluno['Nome']} ({data_str} às {hora})",
-                        f"Olá, {aluno['Nome']},\n\nFoi agendada uma reunião de orientação:\n"
-                        f"- Data: {data_str}\n- Horário: {hora}\n- Local / Link: {local}\n"
-                        f"- Pauta: {pauta.strip()}\n\nAtenciosamente,\nOrientação Acadêmica")
-                    status_envio = "Enviado (SMTP)" if ok else "Pendente envio manual"
-                    (st.success if ok else st.warning)(msg)
-                adicionar_registros(dados, "Reunioes", [{
-                    "Matricula": mat, "Nome_Orientando": aluno["Nome"], "Email_Orientando": email_dest.strip(),
-                    "Email_Orientador": email_cc.strip(), "Data_Reuniao": data_str, "Hora": hora.strip(),
-                    "Local_Link": local.strip(), "Pauta": pauta.strip(), "Email_Enviado": status_envio}])
-                st.success(f"Reunião agendada para {data_str} às {hora}!")
+                sem_email.append(_txt(row_al["Nome"]))
+
+        if sem_email:
+            st.warning(f"Orientandos sem e-mail cadastrado (serão ignorados no envio): {', '.join(sem_email)}")
+
+        with st.form("form_reuniao_lote"):
+            c1, c2, c3 = st.columns(3)
+            data_reun = c1.date_input("Data da Reunião / Prazo*", date.today())
+            hora = c2.text_input("Horário*", value="14:00")
+            local = c3.text_input("Local / Link da Sala*", value="Google Meet / Sala CIN")
+
+            m1, m2 = st.columns(2)
+            modo_disparo = m1.selectbox(
+                "Modo de envio:",
+                [
+                    "Individual personalizado (um e-mail por orientando — usa {nome})",
+                    "Cópia oculta (Bcc único — não expõe os e-mails entre os alunos)",
+                ],
+            )
+            email_cc = m2.text_input("Seu E-mail (Cópia / Remetente principal)", value=EMAIL_ORIENTADOR_PADRAO)
+
+            assunto_lote = st.text_input(
+                "Assunto do E-mail*",
+                value="Aviso / Reunião Coletiva de Orientação",
+            )
+            pauta_lote = st.text_area(
+                "Mensagem / Pauta* (use {nome} para personalizar no modo individual)",
+                value=(
+                    "Olá, {nome},\n\n"
+                    "Compartilho o agendamento / comunicado da orientação:\n"
+                    "- Data: {data}\n"
+                    "- Horário: {hora}\n"
+                    "- Local / Link: {local}\n\n"
+                    "Pauta / Detalhes:\n"
+                ),
+                height=170,
+            )
+            salvar_historico = st.checkbox("Registrar também no histórico de reuniões", value=True)
+            enviar_lote_agora = st.checkbox("Disparar e-mails agora via SMTP", value=True)
+
+            if st.form_submit_button("Processar Envio em Lote"):
+                if not alunos_alvo:
+                    st.error("Selecione ao menos um orientando com e-mail cadastrado.")
+                elif not assunto_lote.strip() or not pauta_lote.strip():
+                    st.error("Preencha o Assunto e a Mensagem / Pauta.")
+                else:
+                    data_str = data_reun.strftime("%d/%m/%Y")
+                    texto_base = (
+                        pauta_lote.strip()
+                        .replace("{data}", data_str)
+                        .replace("{hora}", hora.strip())
+                        .replace("{local}", local.strip())
+                    )
+                    assunto_final = f"{assunto_lote.strip()} ({data_str} às {hora.strip()})"
+                    status_envio = "Não enviado"
+
+                    if enviar_lote_agora:
+                        if modo_disparo.startswith("Individual"):
+                            enviados, erros = enviar_lote_personalizado_smtp(
+                                [(nome, em) for _, nome, em in alunos_alvo],
+                                assunto_final,
+                                texto_base,
+                                email_cc=email_cc,
+                            )
+                            if enviados:
+                                st.success(f"{enviados} e-mail(s) personalizado(s) enviado(s) com sucesso!")
+                            if erros:
+                                st.warning("Ocorrências no envio: " + "; ".join(erros))
+                            status_envio = (
+                                f"Enviado em lote ({enviados}/{len(alunos_alvo)})"
+                                if enviados
+                                else "Pendente envio manual"
+                            )
+                        else:
+                            emails_bcc = [em for _, _, em in alunos_alvo]
+                            corpo_bcc = texto_base.replace("{nome}", "Orientandos(as)")
+                            ok, msg = enviar_email_smtp(
+                                [email_cc] if email_cc.strip() else [],
+                                assunto_final,
+                                corpo_bcc,
+                                bcc=emails_bcc,
+                            )
+                            (st.success if ok else st.warning)(msg)
+                            status_envio = f"Enviado Bcc ({len(emails_bcc)})" if ok else "Pendente envio manual"
+
+                    if salvar_historico:
+                        mats_str = ", ".join(m for m, _, _ in alunos_alvo)
+                        nomes_str = f"Coletivo ({len(alunos_alvo)}): " + ", ".join(n for _, n, _ in alunos_alvo)
+                        emails_str = "; ".join(em for _, _, em in alunos_alvo)
+                        adicionar_registros(dados, "Reunioes", [{
+                            "Matricula": mats_str,
+                            "Nome_Orientando": nomes_str,
+                            "Email_Orientando": emails_str,
+                            "Email_Orientador": email_cc.strip(),
+                            "Data_Reuniao": data_str,
+                            "Hora": hora.strip(),
+                            "Local_Link": local.strip(),
+                            "Pauta": texto_base.replace("{nome}", "Orientando(a)"),
+                            "Email_Enviado": status_envio,
+                        }])
+                        st.info("Registro salvo no histórico de reuniões.")
 
     st.markdown("### Reuniões Cadastradas, Calendário (.ics) e E-mail")
     df_reun = dados["Reunioes"]
@@ -1387,6 +1583,7 @@ def acao_reunioes(dados, alunos, lista):
         local_r, pauta_r = _txt(rn.get("Local_Link")), _txt(rn.get("Pauta"))
         dest_r, cc_r = _txt(rn.get("Email_Orientando")), _txt(rn.get("Email_Orientador"))
         nome_r = _txt(rn.get("Nome_Orientando"))
+        eh_lote = ";" in dest_r or nome_r.startswith("Coletivo (")
 
         with st.expander(f"📅 {dt_str} às {hora_r} — {nome_r} ({_txt(rn.get('Email_Enviado'))})", expanded=True):
             st.markdown(f"**Local / Link:** {local_r}")
@@ -1394,22 +1591,45 @@ def acao_reunioes(dados, alunos, lista):
             st.markdown(f"**E-mails:** `{dest_r}`" + (f" | CC: `{cc_r}`" if cc_r else ""))
 
             assunto = f"Reunião de Orientação ({dt_str} às {hora_r})"
-            corpo_mailto = (f"Olá {nome_r},\n\nReunião agendada para {dt_str} às {hora_r}.\n"
+            saudacao = "Olá a todos," if eh_lote else f"Olá {nome_r},"
+            corpo_mailto = (f"{saudacao}\n\nReunião agendada para {dt_str} às {hora_r}.\n"
                             f"Local/Link: {local_r}\nPauta: {pauta_r}\n")
-            mailto = (f"mailto:{quote(dest_r)}?subject={quote(assunto)}&body={quote(corpo_mailto)}"
-                      + (f"&cc={quote(cc_r)}" if cc_r else ""))
+
+            if eh_lote:
+                lista_bcc = [e.strip() for e in dest_r.split(";") if e.strip()]
+                to_mailto = quote(cc_r) if cc_r else ""
+                mailto = (f"mailto:{to_mailto}?bcc={quote(','.join(lista_bcc))}"
+                          f"&subject={quote(assunto)}&body={quote(corpo_mailto)}")
+            else:
+                mailto = (f"mailto:{quote(dest_r)}?subject={quote(assunto)}&body={quote(corpo_mailto)}"
+                          + (f"&cc={quote(cc_r)}" if cc_r else ""))
+
             ics = gerar_ics_reuniao(f"Reunião - {nome_r or 'Orientando'}", dt_obj, hora_r, local_r, pauta_r)
 
             b1, b2, b3 = st.columns(3)
             b1.download_button("📆 Baixar Evento (.ics)", data=ics.encode("utf-8"), mime="text/calendar",
-                               file_name=f"reuniao_{_txt(rn.get('Matricula')) or 'al'}_{idx}.ics", key=f"ics_{idx}")
+                               file_name=f"reuniao_{idx}.ics", key=f"ics_{idx}")
             b2.markdown(f'<a href="{mailto}" target="_blank">✉️ Abrir E-mail Pronto</a>', unsafe_allow_html=True)
-            if b3.button("📤 Enviar E-mail Agora (SMTP)", key=f"send_smtp_{idx}"):
-                ok, msg = enviar_email_smtp(
-                    [dest_r, cc_r], assunto,
-                    f"Olá {nome_r},\n\nData: {dt_str}\nHora: {hora_r}\nLocal/Link: {local_r}\nPauta: {pauta_r}")
+            rotulo_reenvio = "📤 Reenviar Bcc Agora (SMTP)" if eh_lote else "📤 Enviar E-mail Agora (SMTP)"
+            if b3.button(rotulo_reenvio, key=f"send_smtp_{idx}"):
+                if eh_lote:
+                    lista_bcc = [e.strip() for e in dest_r.split(";") if e.strip()]
+                    ok, msg = enviar_email_smtp(
+                        [cc_r] if cc_r else [],
+                        assunto,
+                        f"Olá a todos,\n\nData: {dt_str}\nHora: {hora_r}\nLocal/Link: {local_r}\nPauta: {pauta_r}",
+                        bcc=lista_bcc,
+                    )
+                    novo_status = f"Enviado Bcc ({len(lista_bcc)})"
+                else:
+                    ok, msg = enviar_email_smtp(
+                        [dest_r, cc_r],
+                        assunto,
+                        f"Olá {nome_r},\n\nData: {dt_str}\nHora: {hora_r}\nLocal/Link: {local_r}\nPauta: {pauta_r}",
+                    )
+                    novo_status = "Enviado (SMTP)"
                 if ok:
-                    dados["Reunioes"].at[idx, "Email_Enviado"] = "Enviado (SMTP)"
+                    dados["Reunioes"].at[idx, "Email_Enviado"] = novo_status
                     salvar_dados(dados)
                     st.success(msg)
                     st.rerun()
