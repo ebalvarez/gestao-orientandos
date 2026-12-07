@@ -6,7 +6,7 @@ import re
 import smtplib
 import unicodedata
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from email.message import EmailMessage
 from urllib.parse import quote
 from xml.sax.saxutils import escape
@@ -89,6 +89,7 @@ STATUS_PLANO_VALIDOS = ["Não iniciado", "Em andamento", "Concluído", "Atrasado
 FINALIDADES_PLANO = ["Acompanhamento Semestral", "Ingresso/Matrícula", "Bolsa/Pesquisa", "Estágio de Docência"]
 ETAPAS_BANCA = ["Qualificação", "Defesa"]
 RESULTADOS_BANCA = ["Agendada", "Aprovado", "Aprovado com reformulações", "Reprovado"]
+VINCULOS_BANCA = ["Interno", "Externo", "Coorientador(a)"]
 
 MAPA_TIPO_CREDITO = {
     "Obrigatória": "Obrigatórias", "Obrigatórias": "Obrigatórias",
@@ -271,6 +272,31 @@ def _resetar_form(prefixo: str, mat: str):
     """Incrementa a versão do formulário para que os widgets reabram zerados na próxima renderização."""
     chave = f"_reset_{prefixo}_{mat}"
     st.session_state[chave] = st.session_state.get(chave, 0) + 1
+
+
+def _parsear_data_banca(texto: str) -> date:
+    """Converte 'DD/MM/AAAA' (ou 'AAAA-MM-DD') para date; se vazio/inválido, retorna hoje."""
+    t = _txt(texto)
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d"):
+        if t:
+            try:
+                return datetime.strptime(t, fmt).date()
+            except ValueError:
+                continue
+    return date.today()
+
+
+def _parsear_hora_banca(texto: str) -> time:
+    """Converte 'HH:MM' ou 'HH:MM:SS' para time; se vazio/inválido, retorna 14:00."""
+    t = _txt(texto)
+    for fmt in ("%H:%M", "%H:%M:%S"):
+        if t:
+            try:
+                dt_h = datetime.strptime(t, fmt)
+                return time(dt_h.hour, dt_h.minute)
+            except ValueError:
+                continue
+    return time(14, 0)
 
 
 def obter_regras_nivel(nivel: str) -> dict:
@@ -571,6 +597,71 @@ def calcular_resumo_creditos(nivel: str, df_aluno: pd.DataFrame) -> dict:
         "faltam_adicionais_total": max(0.0, total_falta - soma_faltas),
         "categorias": categorias,
     }
+
+
+def _parsear_item_banca(texto: str) -> dict:
+    """Extrai {'nome': ..., 'vinculo': ...} de entradas como 'Prof. X [Externo]' ou texto legado."""
+    t = _txt(texto)
+    if not t:
+        return {"nome": "", "vinculo": VINCULOS_BANCA[0]}
+    m_tag = re.match(r"^(.*?)\s*\[(Interno|Externo|Coorientador\(a\))\]\s*$", t, flags=re.IGNORECASE)
+    if m_tag:
+        v_raw = m_tag.group(2).lower()
+        vinc = ("Externo" if "extern" in v_raw else "Coorientador(a)" if "coorient" in v_raw else "Interno")
+        return {"nome": m_tag.group(1).strip(), "vinculo": vinc}
+    low = t.lower()
+    if "extern" in low:
+        vinc = "Externo"
+    elif "coorient" in low:
+        vinc = "Coorientador(a)"
+    else:
+        vinc = "Interno"
+    return {"nome": t, "vinculo": vinc}
+
+
+def _formatar_item_banca(nome: str, vinculo: str) -> str:
+    n = nome.strip()
+    if not n:
+        return ""
+    if re.search(r"\[(Interno|Externo|Coorientador\(a\))\]\s*$", n, flags=re.IGNORECASE):
+        return n
+    return f"{n} [{vinculo}]"
+
+
+def _extrair_lista_membros_banca(row: pd.Series | None) -> tuple[list[dict], list[dict]]:
+    """Reconstrói listas de titulares e suplentes a partir das colunas do registro de banca."""
+    if row is None:
+        return [{"nome": "", "vinculo": "Interno"}, {"nome": "", "vinculo": "Externo"}], [
+            {"nome": "", "vinculo": "Interno"}
+        ]
+
+    titulares: list[dict] = []
+    for col in ("Membro_2", "Membro_3"):
+        bruto = _txt(row.get(col))
+        if not bruto:
+            continue
+        for parte in [p.strip() for p in bruto.split("\n") if p.strip()]:
+            titulares.append(_parsear_item_banca(parte))
+
+    suplentes: list[dict] = []
+    bruto_sup = _txt(row.get("Membro_4_Suplente"))
+    if bruto_sup:
+        partes_sup = [p.strip() for p in bruto_sup.split("\n") if p.strip()]
+        if len(partes_sup) == 1 and " / " in partes_sup[0]:
+            partes_sup = [p.strip() for p in partes_sup[0].split(" / ") if p.strip()]
+        for parte in partes_sup:
+            suplentes.append(_parsear_item_banca(parte))
+
+    if not titulares:
+        titulares = [{"nome": "", "vinculo": "Interno"}, {"nome": "", "vinculo": "Externo"}]
+    if not suplentes:
+        suplentes = [{"nome": "", "vinculo": "Interno"}]
+    return titulares, suplentes
+
+
+def _consolidar_lista_banca(itens: list[dict]) -> str:
+    linhas = [_formatar_item_banca(it.get("nome", ""), it.get("vinculo", "Interno")) for it in itens]
+    return "\n".join(x for x in linhas if x)
 
 
 def obter_banca_etapa(df_bancas_aluno: pd.DataFrame, etapa: str) -> tuple[int | None, pd.Series | None]:
@@ -1287,14 +1378,25 @@ def _renderizar_aba_bancas(dados: dict, mat: str, permitir_edicao: bool):
             hora_b = f" às {b['Hora']}" if b["Hora"] else ""
             resultado_atual = b["Resultado"] if b["Resultado"] in RESULTADOS_BANCA else RESULTADOS_BANCA[0]
 
+            titulares, suplentes = _extrair_lista_membros_banca(reg)
+            titulares_preenchidos = [t for t in titulares if t["nome"]]
+            suplentes_preenchidos = [s for s in suplentes if s["nome"]]
+
             st.markdown(f"**{etapa} — {data_b}{hora_b}**")
             st.markdown(f"**Local / Link:** {b['Local_Link'] or '—'} | **Situação:** `{resultado_atual}`")
-            st.markdown(
-                f"- **Presidente:** {b['Membro_1_Presidente'] or '—'}\n"
-                f"- **Membro 2:** {b['Membro_2'] or '—'}\n"
-                f"- **Membro 3:** {b['Membro_3'] or '—'}\n"
-                f"- **Suplente:** {b['Membro_4_Suplente'] or '—'}"
-            )
+            st.markdown(f"- **Presidente:** {b['Membro_1_Presidente'] or '—'}")
+            if titulares_preenchidos:
+                for i, tit in enumerate(titulares_preenchidos, start=2):
+                    st.markdown(f"- **Membro {i} ({tit['vinculo']}):** {tit['nome']}")
+            else:
+                st.markdown("- **Membros Titulares:** —")
+
+            if suplentes_preenchidos:
+                for i, sup in enumerate(suplentes_preenchidos, start=1):
+                    rotulo_sup = f"Suplente {i}" if len(suplentes_preenchidos) > 1 else "Suplente"
+                    st.markdown(f"- **{rotulo_sup} ({sup['vinculo']}):** {sup['nome']}")
+            else:
+                st.markdown("- **Suplente(s):** —")
 
             if permitir_edicao and idx_ban is not None:
                 c_sel, c_btn = st.columns([2, 1.3])
@@ -1964,33 +2066,99 @@ def acao_banca(dados, alunos, lista):
     res_atual = b_atual.get("Resultado", "")
     idx_res = RESULTADOS_BANCA.index(res_atual) if res_atual in RESULTADOS_BANCA else 0
 
+    data_inicial = _parsear_data_banca(b_atual.get("Data", ""))
+    hora_inicial = _parsear_hora_banca(b_atual.get("Hora", ""))
+
+    titulares_iniciais, suplentes_iniciais = _extrair_lista_membros_banca(existente)
+    key_tit = f"banca_titulares_{mat}_{etapa}"
+    key_sup = f"banca_suplentes_{mat}_{etapa}"
+    titulares_lista = st.session_state.setdefault(key_tit, titulares_iniciais)
+    suplentes_lista = st.session_state.setdefault(key_sup, suplentes_iniciais)
+
     st.caption(
         f"Editando **{etapa}** deste orientando. Salvar atualiza o registro desta etapa sem duplicar entradas."
     )
+
     with st.form(f"form_banca_{mat}_{etapa}"):
-        c1, c2, c3 = st.columns(3)
-        data = c1.text_input("Data (DD/MM/AAAA)", value=b_atual.get("Data", ""))
-        hora = c2.text_input("Hora (ex: 14:00)", value=b_atual.get("Hora", ""))
+        c1, c2, c3 = st.columns([1.2, 1.1, 2.2])
+        data_escolhida = c1.date_input("Data da Banca", value=data_inicial, format="DD/MM/YYYY")
+        hora_escolhida = c2.time_input("Hora da Banca", value=hora_inicial, step=timedelta(minutes=15))
         local = c3.text_input("Local ou Link da Sala Virtual", value=b_atual.get("Local_Link", ""))
         m1 = st.text_input("Presidente da Banca", value=b_atual.get("Membro_1_Presidente", ""))
-        m2 = st.text_input("Membro Titular 2 (Instituição)", value=b_atual.get("Membro_2", ""))
-        m3 = st.text_input("Membro Titular 3 (Instituição)", value=b_atual.get("Membro_3", ""))
-        m4 = st.text_input("Membro Suplente (Instituição)", value=b_atual.get("Membro_4_Suplente", ""))
+
+        st.markdown("##### 👥 Membros Titulares da Banca")
+        for i, item in enumerate(titulares_lista):
+            col_nome, col_vinc = st.columns([3, 1.3])
+            nome_t = col_nome.text_input(
+                f"Membro Titular {i + 2} (Nome e Instituição)",
+                value=item.get("nome", ""),
+                key=f"banca_tit_nome_{mat}_{etapa}_{i}",
+            )
+            vinc_atual = item.get("vinculo") if item.get("vinculo") in VINCULOS_BANCA else VINCULOS_BANCA[0]
+            vinc_t = col_vinc.selectbox(
+                "Vínculo",
+                VINCULOS_BANCA,
+                index=VINCULOS_BANCA.index(vinc_atual),
+                key=f"banca_tit_vinc_{mat}_{etapa}_{i}",
+            )
+            titulares_lista[i] = {"nome": nome_t, "vinculo": vinc_t}
+
+        st.markdown("##### 🔄 Membros Suplentes")
+        for i, item in enumerate(suplentes_lista):
+            col_nome, col_vinc = st.columns([3, 1.3])
+            nome_s = col_nome.text_input(
+                f"Suplente {i + 1} (Nome e Instituição)",
+                value=item.get("nome", ""),
+                key=f"banca_sup_nome_{mat}_{etapa}_{i}",
+            )
+            vinc_atual = item.get("vinculo") if item.get("vinculo") in VINCULOS_BANCA else VINCULOS_BANCA[0]
+            vinc_s = col_vinc.selectbox(
+                "Vínculo",
+                VINCULOS_BANCA,
+                index=VINCULOS_BANCA.index(vinc_atual),
+                key=f"banca_sup_vinc_{mat}_{etapa}_{i}",
+            )
+            suplentes_lista[i] = {"nome": nome_s, "vinculo": vinc_s}
+
         resultado = st.selectbox("Situação / Resultado", RESULTADOS_BANCA, index=idx_res)
-        if st.form_submit_button(f"Salvar Banca de {etapa}"):
-            salvar_banca_etapa(dados, mat, {
-                "Etapa": etapa,
-                "Data": data.strip(),
-                "Hora": hora.strip(),
-                "Local_Link": local.strip(),
-                "Membro_1_Presidente": m1.strip(),
-                "Membro_2": m2.strip(),
-                "Membro_3": m3.strip(),
-                "Membro_4_Suplente": m4.strip(),
-                "Resultado": resultado,
-            })
-            st.success(f"Dados da banca de {etapa} salvos com sucesso!")
-            st.rerun()
+        enviado = st.form_submit_button(f"Salvar Banca de {etapa}", type="primary")
+
+    st.markdown("##### ➕ / ➖ Ajustar Quantidade de Membros e Suplentes")
+    b1, b2, b3, b4 = st.columns(4)
+    if b1.button("➕ Adicionar Membro Titular", key=f"btn_add_tit_{mat}_{etapa}", **FULL):
+        titulares_lista.append({"nome": "", "vinculo": "Externo"})
+        st.rerun()
+    if len(titulares_lista) > 1 and b2.button("➖ Remover Último Titular", key=f"btn_rem_tit_{mat}_{etapa}", **FULL):
+        titulares_lista.pop()
+        st.rerun()
+    if b3.button("➕ Adicionar Suplente", key=f"btn_add_sup_{mat}_{etapa}", **FULL):
+        suplentes_lista.append({"nome": "", "vinculo": "Interno"})
+        st.rerun()
+    if len(suplentes_lista) > 1 and b4.button("➖ Remover Último Suplente", key=f"btn_rem_sup_{mat}_{etapa}", **FULL):
+        suplentes_lista.pop()
+        st.rerun()
+
+    if enviado:
+        titulares_validos = [t for t in titulares_lista if t.get("nome", "").strip()]
+        m2_str = _formatar_item_banca(titulares_validos[0]["nome"], titulares_validos[0]["vinculo"]) if titulares_validos else ""
+        m3_str = _consolidar_lista_banca(titulares_validos[1:]) if len(titulares_validos) > 1 else ""
+        m4_str = _consolidar_lista_banca(suplentes_lista)
+
+        salvar_banca_etapa(dados, mat, {
+            "Etapa": etapa,
+            "Data": data_escolhida.strftime("%d/%m/%Y"),
+            "Hora": hora_escolhida.strftime("%H:%M"),
+            "Local_Link": local.strip(),
+            "Membro_1_Presidente": m1.strip(),
+            "Membro_2": m2_str,
+            "Membro_3": m3_str,
+            "Membro_4_Suplente": m4_str,
+            "Resultado": resultado,
+        })
+        st.session_state.pop(key_tit, None)
+        st.session_state.pop(key_sup, None)
+        st.success(f"Dados da banca de {etapa} salvos com sucesso!")
+        st.rerun()
 
 
 def acao_atividade(dados, alunos, lista):
