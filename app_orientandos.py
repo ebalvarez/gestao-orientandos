@@ -1533,41 +1533,186 @@ def acao_inicio(*_):
 
 
 ABAS_VALIDACAO = [
-    ("Plano_Trabalho", "📋 Plano de Trabalho"),
-    ("Orientacoes", "🗣️ Orientações e Avanços"),
-    ("Creditos", "📚 Disciplinas e Créditos"),
-    ("Producoes", "📝 Produção Científica e Técnica"),
-    ("Atividades", "📌 Outras Atividades"),
+    ("Plano_Trabalho", "Plano de Trabalho", "Envio/atualização de Plano de Trabalho"),
+    ("Orientacoes", "Orientações e Avanços", "Registro de avanços e orientações"),
+    ("Creditos", "Disciplinas e Créditos", "Lançamento de disciplina ou créditos"),
+    ("Producoes", "Produção Científica e Técnica", "Registro de produção científica/técnica"),
+    ("Atividades", "Outras Atividades", "Registro de atividade complementar/acadêmica"),
 ]
-BOTOES_VALIDACAO = [
-    ("✅ Aprovar Registro", "ap", "Aprovado", st.success, "Registro aprovado!"),
-    ("❌ Rejeitar Registro", "rj", "Rejeitado", st.warning, "Registro marcado como Rejeitado."),
-]
+
+ROTULOS_CAMPOS_VALIDACAO = {
+    **ROTULOS_CAMPOS_PLANO,
+    "ID": "Código do registro",
+    "Matricula": "Matrícula",
+    "Arquivo_Anexo": "Arquivo anexado",
+    "Data": "Data / Período",
+    "Pauta_Avancos": "Avanços realizados",
+    "Orientacoes_Repassadas": "Pontos discutidos / Recomendações",
+    "Proximos_Passos": "Próximos passos",
+    "Prazo": "Prazo",
+    "Codigo_Disciplina": "Código da disciplina",
+    "Tipo": "Categoria / Tipo",
+    "Atividade_Disciplina": "Disciplina / Atividade",
+    "Creditos": "Créditos",
+    "Semestre": "Semestre",
+    "Situacao": "Situação",
+    "Categoria": "Categoria",
+    "Tipo_Veiculo": "Tipo de produção",
+    "Titulo": "Título",
+    "Revista_Evento": "Periódico / Evento / Instituição",
+    "Ano": "Ano",
+    "Link_DOI": "DOI ou link",
+    "Descricao_Atividade": "Descrição da atividade",
+    "Horas_Creditos": "Carga horária / Créditos equivalentes",
+}
+
+CAMPOS_OCULTOS_VALIDACAO = {
+    "ID",
+    "Matricula",
+    "Validacao_Status",
+    "Origem_Registro",
+    "Arquivo_Anexo",
+}
+
+
+def _resumo_sugestao_validacao(aba: str, r: pd.Series, acao_padrao: str) -> tuple[str, str]:
+    """Retorna (ação solicitada, resumo curto) sem expor chaves técnicas."""
+    if aba == "Plano_Trabalho":
+        titulo = _txt(r.get("Titulo_Provisorio")) or "Sem título provisório"
+        finalidade = _txt(r.get("Finalidade_Plano"))
+        acao = f"{acao_padrao} ({finalidade})" if finalidade else acao_padrao
+        return acao, titulo
+
+    if aba == "Orientacoes":
+        data = _txt(r.get("Data")) or "Sem data"
+        avancos = _txt(r.get("Pauta_Avancos"))
+        resumo = avancos[:140] + ("..." if len(avancos) > 140 else "")
+        return f"{acao_padrao} ({data})", resumo or "Registro de orientação"
+
+    if aba == "Creditos":
+        nome = _txt(r.get("Atividade_Disciplina")) or "Disciplina/Atividade"
+        cred = _txt(r.get("Creditos"))
+        sem = _txt(r.get("Semestre"))
+        detalhe = " · ".join(p for p in (f"{cred} cr." if cred else "", sem, _txt(r.get("Situacao"))) if p)
+        return acao_padrao, f"{nome}" + (f" ({detalhe})" if detalhe else "")
+
+    if aba == "Producoes":
+        tipo = _txt(r.get("Tipo_Veiculo")) or _txt(r.get("Categoria")) or "Produção"
+        titulo = _txt(r.get("Titulo")) or "Sem título"
+        ano = _txt(r.get("Ano"))
+        return f"{acao_padrao} — {tipo}", f"{titulo}" + (f" ({ano})" if ano else "")
+
+    desc = _txt(r.get("Descricao_Atividade")) or "Atividade acadêmica"
+    data = _txt(r.get("Data"))
+    resumo = desc[:140] + ("..." if len(desc) > 140 else "")
+    return f"{acao_padrao}" + (f" ({data})" if data else ""), resumo
+
+
+def _renderizar_detalhes_sugestao(aba: str, r: pd.Series, mat: str, chave_base: str):
+    """Exibe os campos da sugestão em formato legível (nunca JSON/código)."""
+    for campo, valor in r.items():
+        if campo in CAMPOS_OCULTOS_VALIDACAO:
+            continue
+        texto = _txt(valor)
+        if not texto:
+            continue
+        rotulo = ROTULOS_CAMPOS_VALIDACAO.get(campo, campo.replace("_", " "))
+        if campo == "Progresso_Pct":
+            texto = f"{normalizar_progresso_pct(valor)}%"
+        if "\n" in texto:
+            st.markdown(f"**{rotulo}:**")
+            for linha in texto.splitlines():
+                if linha.strip():
+                    st.markdown(f"- {linha.strip()}")
+        else:
+            st.markdown(f"**{rotulo}:** {texto}")
+
+    arq = _txt(r.get("Arquivo_Anexo"))
+    caminho = os.path.join(PASTA_PLANOS, arq)
+    if arq and os.path.exists(caminho):
+        with open(caminho, "rb") as f_anexo:
+            st.download_button(
+                label=f"📎 Baixar arquivo anexado ({arq})",
+                data=f_anexo.read(),
+                file_name=arq,
+                key=f"dl_val_{mat}_{chave_base}_{arq}",
+            )
 
 
 def acao_validar(dados, alunos, lista):
     st.subheader("✅ Validação de Sugestões Enviadas pelos Orientandos")
     total = 0
-    for aba, rotulo in ABAS_VALIDACAO:
+
+    for aba, rotulo, acao_padrao in ABAS_VALIDACAO:
         df = dados[aba]
         pend = df[df["Validacao_Status"].astype(str).str.strip() == "Pendente validação"]
         if pend.empty:
             continue
+
         total += len(pend)
         st.markdown(f"### {rotulo} ({len(pend)} pendente(s))")
+
         for idx, r in pend.iterrows():
-            mat = str(r.get("Matricula", ""))
+            mat = _txt(r.get("Matricula"))
             nomes = filtrar_matricula(alunos, mat)["Nome"]
-            nome = nomes.iloc[0] if not nomes.empty else "Orientando"
-            with st.expander(f"{nome} (Mat. {mat}) — ID #{r.get('ID', idx)}", expanded=True):
-                st.write({k: v for k, v in r.items()
-                          if k not in ("Validacao_Status", "Origem_Registro") and _txt(v)})
-                for col, (rot, pref, novo, aviso, msg) in zip(st.columns(2), BOTOES_VALIDACAO):
-                    if col.button(rot, key=f"{pref}_{aba}_{idx}"):
-                        dados[aba].at[idx, "Validacao_Status"] = novo
-                        salvar_dados(dados)
-                        aviso(msg)
-                        st.rerun()
+            nome = _txt(nomes.iloc[0]) if not nomes.empty else "Orientando"
+            reg_id = _txt(r.get("ID")) or str(idx)
+            chave_item = f"{aba}_{idx}_{reg_id}"
+            key_mod_aberta = f"abrir_mod_{chave_item}"
+
+            acao_txt, resumo_txt = _resumo_sugestao_validacao(aba, r, acao_padrao)
+
+            with st.container(border=True):
+                st.markdown(f"**Orientando:** {nome} (`Mat. {mat or '—'}`) · **Registro #{reg_id}**")
+                st.markdown(f"**Ação solicitada para validação:** {acao_txt}")
+                st.markdown(f"**Resumo:** {resumo_txt}")
+
+                with st.expander("🔍 Ampliar descrição completa"):
+                    _renderizar_detalhes_sugestao(aba, r, mat, chave_item)
+
+                c_ap, c_mod, c_rj = st.columns(3)
+                if c_ap.button("✅ Aprovar", key=f"btn_ap_{chave_item}", type="primary", **FULL):
+                    dados[aba].at[idx, "Validacao_Status"] = "Aprovado"
+                    salvar_dados(dados)
+                    st.success("Sugestão aprovada!")
+                    st.rerun()
+
+                if c_mod.button("✏️ Solicitar modificações", key=f"btn_mod_{chave_item}", **FULL):
+                    st.session_state[key_mod_aberta] = not st.session_state.get(key_mod_aberta, False)
+                    st.rerun()
+
+                if c_rj.button("❌ Rejeitar", key=f"btn_rj_{chave_item}", **FULL):
+                    dados[aba].at[idx, "Validacao_Status"] = "Rejeitado"
+                    salvar_dados(dados)
+                    st.warning("Sugestão rejeitada.")
+                    st.rerun()
+
+                if st.session_state.get(key_mod_aberta, False):
+                    with st.form(f"form_mod_{chave_item}"):
+                        recomendacao = st.text_area(
+                            "Recomendações para o orientando*",
+                            placeholder="Escreva aqui o que precisa ser ajustado ou complementado...",
+                        )
+                        if st.form_submit_button("Enviar recomendação e marcar como 'Modificações solicitadas'"):
+                            if not recomendacao.strip():
+                                st.error("Escreva suas recomendações antes de enviar.")
+                            else:
+                                dados[aba].at[idx, "Validacao_Status"] = "Modificações solicitadas"
+                                if mat:
+                                    adicionar_registros(dados, "Orientacoes", [{
+                                        "Matricula": mat,
+                                        "Data": datetime.today().strftime("%d/%m/%Y"),
+                                        "Pauta_Avancos": f"Solicitação de ajustes em: {acao_txt} — {resumo_txt}",
+                                        "Orientacoes_Repassadas": recomendacao.strip(),
+                                        "Proximos_Passos": "Realizar as modificações recomendadas e reenviar para validação.",
+                                        "Prazo": "",
+                                        **OFICIAL,
+                                    }])
+                                salvar_dados(dados)
+                                st.session_state[key_mod_aberta] = False
+                                st.info("Status atualizado para 'Modificações solicitadas' e recomendação registrada para o orientando.")
+                                st.rerun()
+
     if total == 0:
         st.info("Não há sugestões pendentes de validação no momento.")
 
