@@ -49,6 +49,7 @@ CANDIDATOS_LOGO = [
 
 PENDENTE = {"Validacao_Status": "Pendente validação", "Origem_Registro": "Orientando"}
 OFICIAL = {"Validacao_Status": "Aprovado", "Origem_Registro": "Orientador"}
+STATUS_ATIVOS_VALIDACAO = ("Pendente validação", "Aprovado", "Modificações solicitadas")
 
 TOPICOS_ORIENTANDO = [
     "📋 Plano de Trabalho",
@@ -1001,6 +1002,29 @@ def renderizar_downloads_modelos(prefixo_key: str):
                             mime=mime, key=f"dl_mod_{ext}_{prefixo_key}")
 
 
+def _plano_ja_existe_recentemente(dados: dict, mat: str, registro: dict) -> bool:
+    """Evita salvar o mesmo plano de trabalho em duplicidade por duplo clique ou reenvio."""
+    df_pt = filtrar_matricula(dados.get("Plano_Trabalho", pd.DataFrame()), mat)
+    if df_pt.empty:
+        return False
+    alvo = (
+        _txt(registro.get("Titulo_Provisorio")).lower(),
+        _txt(registro.get("Resumo")).lower(),
+        _txt(registro.get("Objetivo_Geral")).lower(),
+        _txt(registro.get("Cronograma_Semestres")).lower(),
+    )
+    for _, linha in df_pt.iloc[-5:].iterrows():
+        existente = (
+            _txt(linha.get("Titulo_Provisorio")).lower(),
+            _txt(linha.get("Resumo")).lower(),
+            _txt(linha.get("Objetivo_Geral")).lower(),
+            _txt(linha.get("Cronograma_Semestres")).lower(),
+        )
+        if existente == alvo and _txt(linha.get("Validacao_Status")) in (*STATUS_ATIVOS_VALIDACAO, "Oficial", ""):
+            return True
+    return False
+
+
 def bloco_importacao_plano_arquivo(dados: dict, mat: str, padrao: dict, prefixo_key: str):
     st.markdown("#### ⬆️ Upload de Plano Preenchido (Preenchimento Automático)")
     arquivo = st.file_uploader("Envie o arquivo preenchido (.xlsx, .docx, .rdf ou .pdf)",
@@ -1036,6 +1060,9 @@ def bloco_importacao_plano_arquivo(dados: dict, mat: str, padrao: dict, prefixo_
             {"Matricula": mat, "Arquivo_Anexo": nome_salvo, **padrao, **{c: r[c] for c in CAMPOS_PLANO_ESTRUTURADO}}
             for _, r in df_valido.iterrows()
         ]
+        if padrao.get("Validacao_Status") == "Pendente validação" and _plano_ja_existe_recentemente(dados, mat, registros[0]):
+            st.warning("Este plano de trabalho já foi enviado recentemente. Evitamos a duplicação.")
+            return
         adicionar_registros(dados, "Plano_Trabalho", registros)
         st.success("Plano de trabalho preenchido e salvo automaticamente!")
         st.rerun()
@@ -1232,6 +1259,11 @@ def _formulario_plano_estruturado(dados: dict, mat: str, aluno_ref: pd.Series, p
         "Arquivo_Anexo": salvar_anexo_plano(arquivo_up, mat) if arquivo_up is not None else "",
         **padrao,
     }
+
+    if padrao.get("Validacao_Status") == "Pendente validação" and _plano_ja_existe_recentemente(dados, mat, registro):
+        st.warning("Já existe um plano de trabalho idêntico salvo para este orientando. Evitamos a duplicação.")
+        return
+
     adicionar_registros(dados, "Plano_Trabalho", [registro])
     st.session_state.pop(f"etapas_cron_{form_id}", None)
     st.session_state.pop(f"cron_consolidado_{form_id}", None)
@@ -1241,6 +1273,53 @@ def _formulario_plano_estruturado(dados: dict, mat: str, aluno_ref: pd.Series, p
 
 
 # ============================================================ PAINEL DO ORIENTANDO (SUGESTÕES)
+
+
+def _registrar_sugestao_sem_duplicar(
+    dados: dict,
+    aba: str,
+    prefixo_form: str,
+    mat: str,
+    registro: dict,
+    mensagem: str,
+    campos_chave: tuple[str, ...],
+):
+    """Evita duplicação por clique duplo ou reenvio acidental do mesmo conteúdo."""
+    form_key = _chave_form(prefixo_form, mat)
+    assinatura_envio = "|".join([
+        aba,
+        mat,
+        form_key,
+        *(_txt(registro.get(c)).lower() for c in campos_chave),
+    ])
+
+    chave_ultimo_hash = f"_ultimo_envio_hash_{aba}_{mat}"
+    chave_ultimo_ts = f"_ultimo_envio_ts_{aba}_{mat}"
+    agora = datetime.now().timestamp()
+
+    if (
+        st.session_state.get(chave_ultimo_hash) == assinatura_envio
+        and (agora - st.session_state.get(chave_ultimo_ts, 0.0)) < 15.0
+    ):
+        st.warning("Este registro acabou de ser enviado. Evitamos a duplicação automática.")
+        return
+
+    df_existente = dados.get(aba, pd.DataFrame())
+    if not df_existente.empty and "Matricula" in df_existente.columns:
+        sub = filtrar_matricula(df_existente, mat)
+        if not sub.empty and campos_chave:
+            alvo = tuple(_txt(registro.get(c)).lower() for c in campos_chave)
+            for _, linha in sub.iloc[-10:].iterrows():
+                existente_tupla = tuple(_txt(linha.get(c)).lower() for c in campos_chave)
+                status_linha = _txt(linha.get("Validacao_Status"))
+                if existente_tupla == alvo and status_linha in STATUS_ATIVOS_VALIDACAO:
+                    st.warning("Já existe um registro idêntico salvo para este orientando. Evitamos a duplicação.")
+                    return
+
+    registrar(dados, aba, registro, mensagem)
+    st.session_state[chave_ultimo_hash] = assinatura_envio
+    st.session_state[chave_ultimo_ts] = agora
+    _resetar_form(prefixo_form, mat)
 
 
 def _sug_plano(dados, mat, aluno):
@@ -1261,11 +1340,23 @@ def _sug_orientacao(dados, mat, aluno):
             if not avancos.strip():
                 st.error("Descreva os avanços realizados.")
             else:
-                registrar(dados, "Orientacoes", {
-                    "Matricula": mat, "Data": data, "Pauta_Avancos": avancos.strip(),
-                    "Orientacoes_Repassadas": pontos.strip(), "Proximos_Passos": passos.strip(),
-                    "Prazo": prazo.strip(), **PENDENTE}, "Registro enviado como 'Pendente validação'!")
-                _resetar_form("sug_ori", mat)
+                _registrar_sugestao_sem_duplicar(
+                    dados,
+                    "Orientacoes",
+                    "sug_ori",
+                    mat,
+                    {
+                        "Matricula": mat,
+                        "Data": data,
+                        "Pauta_Avancos": avancos.strip(),
+                        "Orientacoes_Repassadas": pontos.strip(),
+                        "Proximos_Passos": passos.strip(),
+                        "Prazo": prazo.strip(),
+                        **PENDENTE,
+                    },
+                    "Registro enviado como 'Pendente validação'!",
+                    ("Data", "Pauta_Avancos", "Orientacoes_Repassadas", "Proximos_Passos"),
+                )
 
 
 def _registro_credito(mat, codigo, tipo, descricao, creditos, semestre, situacao, padrao) -> dict:
@@ -1287,11 +1378,17 @@ def _sug_credito(dados, mat, aluno):
             if not nome.strip():
                 st.error("Informe o nome da disciplina ou atividade.")
             else:
-                registrar(dados, "Creditos",
-                          _registro_credito(mat, codigo.strip().upper(), tipo, nome.strip(), qtd, semestre,
-                                            situacao, PENDENTE),
-                          "Sugestão de crédito enviada como 'Pendente validação'!")
-                _resetar_form("sug_cred", mat)
+                _registrar_sugestao_sem_duplicar(
+                    dados,
+                    "Creditos",
+                    "sug_cred",
+                    mat,
+                    _registro_credito(
+                        mat, codigo.strip().upper(), tipo, nome.strip(), qtd, semestre, situacao, PENDENTE
+                    ),
+                    "Sugestão de crédito enviada como 'Pendente validação'!",
+                    ("Codigo_Disciplina", "Tipo", "Atividade_Disciplina", "Semestre", "Situacao"),
+                )
 
 
 def _sug_producao(dados, mat, aluno):
@@ -1307,11 +1404,25 @@ def _sug_producao(dados, mat, aluno):
             if not titulo.strip() or not tipo.strip():
                 st.error("Informe Tipo e Título da produção.")
             else:
-                registrar(dados, "Producoes", {
-                    "Matricula": mat, "Categoria": categoria, "Tipo_Veiculo": tipo.strip(), "Titulo": titulo.strip(),
-                    "Revista_Evento": veiculo.strip(), "Status": status, "Ano": int(ano), "Link_DOI": doi.strip(),
-                    **PENDENTE}, "Produção enviada como 'Pendente validação'!")
-                _resetar_form("sug_prod", mat)
+                _registrar_sugestao_sem_duplicar(
+                    dados,
+                    "Producoes",
+                    "sug_prod",
+                    mat,
+                    {
+                        "Matricula": mat,
+                        "Categoria": categoria,
+                        "Tipo_Veiculo": tipo.strip(),
+                        "Titulo": titulo.strip(),
+                        "Revista_Evento": veiculo.strip(),
+                        "Status": status,
+                        "Ano": int(ano),
+                        "Link_DOI": doi.strip(),
+                        **PENDENTE,
+                    },
+                    "Produção enviada como 'Pendente validação'!",
+                    ("Categoria", "Tipo_Veiculo", "Titulo", "Revista_Evento", "Ano"),
+                )
 
 
 def _sug_atividade(dados, mat, aluno):
@@ -1323,10 +1434,21 @@ def _sug_atividade(dados, mat, aluno):
             if not descricao.strip():
                 st.error("Descreva a atividade realizada.")
             else:
-                registrar(dados, "Atividades", {
-                    "Matricula": mat, "Data": data.strip(), "Descricao_Atividade": descricao.strip(),
-                    "Horas_Creditos": horas.strip(), **PENDENTE}, "Atividade enviada como 'Pendente validação'!")
-                _resetar_form("sug_ativ", mat)
+                _registrar_sugestao_sem_duplicar(
+                    dados,
+                    "Atividades",
+                    "sug_ativ",
+                    mat,
+                    {
+                        "Matricula": mat,
+                        "Data": data.strip(),
+                        "Descricao_Atividade": descricao.strip(),
+                        "Horas_Creditos": horas.strip(),
+                        **PENDENTE,
+                    },
+                    "Atividade enviada como 'Pendente validação'!",
+                    ("Data", "Descricao_Atividade", "Horas_Creditos"),
+                )
 
 
 FORMULARIOS_ORIENTANDO = dict(zip(TOPICOS_ORIENTANDO, [
