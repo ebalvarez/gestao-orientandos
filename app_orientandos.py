@@ -34,7 +34,6 @@ def _segredo(chave: str, env: str, padrao: str = "") -> str:
 ARQUIVO_DB = "controle_orientandos.xlsx"
 PASTA_PLANOS = "planos_trabalho"
 SENHA_ORIENTADOR_PADRAO = "admin2026"
-# Defina SENHA_ORIENTADOR em .streamlit/secrets.toml (ou como variável de ambiente) para sair do valor padrão.
 SENHA_ORIENTADOR = _segredo("SENHA_ORIENTADOR", "SENHA_ORIENTADOR", SENHA_ORIENTADOR_PADRAO)
 EMAIL_ORIENTADOR_PADRAO = ""
 CANDIDATOS_LOGO = [
@@ -74,7 +73,6 @@ st.set_page_config(
     initial_sidebar_state="auto",
 )
 
-# Largura total: versões novas do Streamlit usam width="stretch"; as antigas, use_container_width.
 _VERSAO_ST = tuple(int(n) for n in re.findall(r"\d+", st.__version__)[:2])
 FULL = {"width": "stretch"} if _VERSAO_ST >= (1, 50) else {"use_container_width": True}
 
@@ -98,7 +96,7 @@ PENDENTE = {"Validacao_Status": "Pendente validação", "Origem_Registro": "Orie
 OFICIAL = {"Validacao_Status": "Aprovado", "Origem_Registro": "Orientador"}
 STATUS_ATIVOS_VALIDACAO = ("Pendente validação", "Aprovado", "Modificações solicitadas")
 
-COMANDOS = {  # comando -> ícone (a ordem define o painel inicial)
+COMANDOS = {
     "Visualizar Ficha de Orientando": "🔎",
     "Cadastrar Novo Orientando": "👤",
     "Registrar Prorrogação de Prazo": "⏳",
@@ -446,6 +444,14 @@ section[data-testid="stSidebar"] {
     padding: 5px 12px;
     border-radius: 9999px;
 }
+.badge-purple {
+    background: var(--purple-soft);
+    color: var(--purple-dark);
+    font-size: 0.76rem;
+    font-weight: 700;
+    padding: 3px 10px;
+    border-radius: 9999px;
+}
 .stitch-meta-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -486,6 +492,49 @@ section[data-testid="stSidebar"] {
     font-weight: 700;
     color: var(--teal);
     margin-right: 6px;
+}
+
+/* Agenda / Linha do Tempo estilo Google Agenda */
+.agenda-event-card {
+    background: var(--surface-card);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--purple);
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 10px;
+}
+.agenda-event-card.tipo-reuniao {
+    border-left-color: var(--teal);
+}
+.agenda-event-card.tipo-banca {
+    border-left-color: var(--purple);
+}
+.agenda-event-card.tipo-prazo {
+    border-left-color: var(--open-access);
+}
+.agenda-event-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
+}
+.agenda-when {
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--purple-dark);
+}
+.agenda-title {
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--ink);
+    margin-bottom: 3px;
+}
+.agenda-meta {
+    font-size: 0.86rem;
+    color: var(--muted);
 }
 
 /* Painéis de acesso rápido */
@@ -663,16 +712,19 @@ def _resetar_form(prefixo: str, mat: str):
     st.session_state[chave] = st.session_state.get(chave, 0) + 1
 
 
-def _parsear_data_banca(texto: str) -> date:
-    """Converte 'DD/MM/AAAA' (ou 'AAAA-MM-DD') para date; se vazio/inválido, retorna hoje."""
+def _parsear_data_generica(texto: str) -> date | None:
     t = _txt(texto)
-    for fmt in ("%d/%m/%Y", "%Y-%m-%d"):
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%y"):
         if t:
             try:
                 return datetime.strptime(t, fmt).date()
             except ValueError:
                 continue
-    return date.today()
+    return None
+
+
+def _parsear_data_banca(texto: str) -> date:
+    return _parsear_data_generica(texto) or date.today()
 
 
 def _parsear_hora_banca(texto: str) -> time:
@@ -724,7 +776,18 @@ def proximo_id(df: pd.DataFrame) -> int:
 
 
 def filtrar_matricula(df: pd.DataFrame, mat: str) -> pd.DataFrame:
-    return df[df["Matricula"].astype(str).str.strip() == mat]
+    if df.empty or "Matricula" not in df.columns:
+        return df
+    alvo = str(mat).strip()
+    return df[df["Matricula"].astype(str).str.strip() == alvo]
+
+
+def _matricula_participa_evento(celula_mat: str, mat_alvo: str) -> bool:
+    alvo = str(mat_alvo).strip()
+    if not alvo:
+        return False
+    partes = [p.strip() for p in re.split(r"[,;]", _txt(celula_mat)) if p.strip()]
+    return alvo in partes
 
 
 def aprovados(df: pd.DataFrame) -> pd.DataFrame:
@@ -1086,6 +1149,224 @@ def salvar_banca_etapa(dados: dict, mat: str, registro: dict):
         salvar_dados(dados)
     else:
         adicionar_registros(dados, "Bancas", [{"Matricula": mat, **registro}])
+
+
+# ============================================================ AGENDA UNIFICADA (ESTILO GOOGLE AGENDA)
+
+
+def coletar_eventos_agenda(dados: dict, matricula_filtro: str | None = None) -> list[dict]:
+    """Reúne reuniões, bancas e prazos de orientação em ordem cronológica."""
+    alunos_df = dados.get("Orientandos", pd.DataFrame())
+    mapa_nomes = {}
+    if not alunos_df.empty:
+        for _, r in alunos_df.iterrows():
+            m = _txt(r.get("Matricula"))
+            if m:
+                mapa_nomes[m] = _txt(r.get("Nome")) or m
+
+    eventos: list[dict] = []
+
+    # 1. Reuniões
+    df_reun = dados.get("Reunioes", pd.DataFrame())
+    if not df_reun.empty:
+        for idx, r in df_reun.iterrows():
+            mat_cel = _txt(r.get("Matricula"))
+            if matricula_filtro and not _matricula_participa_evento(mat_cel, matricula_filtro):
+                continue
+            dt_obj = _parsear_data_generica(r.get("Data_Reuniao"))
+            hora_txt = _txt(r.get("Hora")) or "14:00"
+            nome_exib = _txt(r.get("Nome_Orientando"))
+            if matricula_filtro and matricula_filtro in mapa_nomes:
+                nome_exib = mapa_nomes[matricula_filtro]
+            pauta = _txt(r.get("Pauta"))
+            local = _txt(r.get("Local_Link"))
+            eventos.append({
+                "id_unico": f"reun_{idx}",
+                "categoria": "Reunião",
+                "classe_css": "tipo-reuniao",
+                "icone": "🗓️",
+                "data_obj": dt_obj,
+                "data_str": _txt(r.get("Data_Reuniao")) or "Sem data",
+                "hora_str": hora_txt,
+                "titulo": f"Reunião de Orientação — {nome_exib or mat_cel}",
+                "subtitulo": pauta or "Acompanhamento de orientação",
+                "local": local or "A combinar",
+                "matricula": mat_cel,
+                "orientando": nome_exib or mat_cel,
+                "status_extra": _txt(r.get("Email_Enviado")),
+            })
+
+    # 2. Bancas (Qualificação e Defesa)
+    df_ban = dados.get("Bancas", pd.DataFrame())
+    if not df_ban.empty:
+        for idx, r in df_ban.iterrows():
+            mat_cel = _txt(r.get("Matricula"))
+            if matricula_filtro and not _matricula_participa_evento(mat_cel, matricula_filtro):
+                continue
+            dt_obj = _parsear_data_generica(r.get("Data"))
+            hora_txt = _txt(r.get("Hora")) or "14:00"
+            etapa = _txt(r.get("Etapa")) or "Banca"
+            nome_al = mapa_nomes.get(mat_cel, mat_cel or "Orientando")
+            resultado = _txt(r.get("Resultado")) or "Agendada"
+            presidente = _txt(r.get("Membro_1_Presidente"))
+            detalhe = f"Situação: {resultado}" + (f" · Presidente: {presidente}" if presidente else "")
+            eventos.append({
+                "id_unico": f"banca_{idx}",
+                "categoria": "Banca",
+                "classe_css": "tipo-banca",
+                "icone": "🎓",
+                "data_obj": dt_obj,
+                "data_str": _txt(r.get("Data")) or "A definir",
+                "hora_str": hora_txt,
+                "titulo": f"Banca de {etapa} — {nome_al}",
+                "subtitulo": detalhe,
+                "local": _txt(r.get("Local_Link")) or "A definir",
+                "matricula": mat_cel,
+                "orientando": nome_al,
+                "status_extra": resultado,
+            })
+
+    # 3. Prazos registrados em Orientações
+    df_ori = dados.get("Orientacoes", pd.DataFrame())
+    if not df_ori.empty:
+        for idx, r in df_ori.iterrows():
+            prazo_txt = _txt(r.get("Prazo"))
+            if not prazo_txt:
+                continue
+            mat_cel = _txt(r.get("Matricula"))
+            if matricula_filtro and not _matricula_participa_evento(mat_cel, matricula_filtro):
+                continue
+            dt_obj = _parsear_data_generica(prazo_txt)
+            nome_al = mapa_nomes.get(mat_cel, mat_cel or "Orientando")
+            passos = _txt(r.get("Proximos_Passos")) or _txt(r.get("Pauta_Avancos")) or "Entrega prevista"
+            eventos.append({
+                "id_unico": f"prazo_{idx}",
+                "categoria": "Prazo",
+                "classe_css": "tipo-prazo",
+                "icone": "⏳",
+                "data_obj": dt_obj,
+                "data_str": prazo_txt,
+                "hora_str": "Prazo",
+                "titulo": f"Prazo / Entrega — {nome_al}",
+                "subtitulo": passos,
+                "local": "Acompanhamento de orientação",
+                "matricula": mat_cel,
+                "orientando": nome_al,
+                "status_extra": prazo_txt,
+            })
+
+    hoje = date.today()
+
+    def _chave_ordenacao(ev: dict):
+        d = ev["data_obj"]
+        if d is None:
+            return (2, date.max, ev["hora_str"])
+        passado = 1 if d < hoje else 0
+        return (passado, d, ev["hora_str"])
+
+    eventos.sort(key=_chave_ordenacao)
+    return eventos
+
+
+def renderizar_agenda_eventos(
+    dados: dict,
+    escopo_key: str,
+    matricula_fixa: str | None = None,
+    titulo_secao: str = "📅 Agenda de Eventos Agendados",
+    subtitulo_secao: str = "Próximas reuniões, bancas e prazos em ordem cronológica (com exportação .ics para seu calendário).",
+):
+    eventos = coletar_eventos_agenda(dados, matricula_filtro=matricula_fixa)
+    hoje = date.today()
+
+    with st.container(border=True):
+        st.subheader(titulo_secao)
+        st.caption(subtitulo_secao)
+
+        if not eventos:
+            st.info("Nenhum evento agendado ou prazo registrado até o momento.")
+            return
+
+        f1, f2, f3 = st.columns([1.4, 1.4, 2.2])
+        periodo_filtro = f1.selectbox(
+            "Período",
+            ["Próximos e hoje", "Todos os eventos", "Concluídos / Passados"],
+            key=f"ag_per_{escopo_key}",
+        )
+        tipo_filtro = f2.selectbox(
+            "Tipo de evento",
+            ["Todos", "Reunião", "Banca", "Prazo"],
+            key=f"ag_tipo_{escopo_key}",
+        )
+
+        opcoes_aluno = ["Todos"]
+        if not matricula_fixa:
+            nomes_disp = sorted({ev["orientando"] for ev in eventos if ev["orientando"]})
+            opcoes_aluno += nomes_disp
+            aluno_filtro = f3.selectbox("Orientando", opcoes_aluno, key=f"ag_al_{escopo_key}")
+        else:
+            aluno_filtro = "Todos"
+            f3.markdown(
+                f"<div style='padding-top:26px;font-size:0.86rem;color:var(--muted);'>"
+                f"Exibindo agenda de <b>{escape(eventos[0]['orientando'])}</b></div>",
+                unsafe_allow_html=True,
+            )
+
+        filtrados = []
+        for ev in eventos:
+            d = ev["data_obj"]
+            if periodo_filtro == "Próximos e hoje" and d is not None and d < hoje:
+                continue
+            if periodo_filtro == "Concluídos / Passados" and (d is None or d >= hoje):
+                continue
+            if tipo_filtro != "Todos" and ev["categoria"] != tipo_filtro:
+                continue
+            if aluno_filtro != "Todos" and ev["orientando"] != aluno_filtro:
+                continue
+            filtrados.append(ev)
+
+        if not filtrados:
+            st.info("Nenhum evento corresponde aos filtros selecionados.")
+            return
+
+        for ev in filtrados[:15]:
+            dt_exib = ev["data_obj"] or hoje
+            hora_ics = ev["hora_str"] if ":" in ev["hora_str"] else "09:00"
+            ics_txt = gerar_ics_reuniao(ev["titulo"], dt_exib, hora_ics, ev["local"], ev["subtitulo"])
+
+            c_card, c_ics = st.columns([4.2, 1.1])
+            with c_card:
+                when_txt = f"{ev['data_str']} · {ev['hora_str']}" if ev["hora_str"] != "Prazo" else f"Prazo: {ev['data_str']}"
+                badge_cls = (
+                    "badge-teal"
+                    if ev["categoria"] == "Reunião"
+                    else "badge-purple"
+                    if ev["categoria"] == "Banca"
+                    else "badge-warning"
+                )
+                st.markdown(
+                    f'<div class="agenda-event-card {ev["classe_css"]}">'
+                    f'<div class="agenda-event-top">'
+                    f'<span class="agenda-when">{ev["icone"]} {escape(when_txt)}</span>'
+                    f'<span class="{badge_cls}">{escape(ev["categoria"])}</span>'
+                    f"</div>"
+                    f'<div class="agenda-title">{escape(ev["titulo"])}</div>'
+                    f'<div class="agenda-meta"><b>Local:</b> {escape(ev["local"])} · {escape(ev["subtitulo"])}</div>'
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
+            with c_ics:
+                st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+                st.download_button(
+                    label="📆 .ics",
+                    data=ics_txt.encode("utf-8"),
+                    mime="text/calendar",
+                    file_name=f"{ev['id_unico']}_{escopo_key}.ics",
+                    key=f"dl_ag_{escopo_key}_{ev['id_unico']}",
+                    **FULL,
+                )
+
+        if len(filtrados) > 15:
+            st.caption(f"Mostrando os 15 eventos mais próximos de {len(filtrados)} encontrados.")
 
 
 # ============================================================ PLANO DE TRABALHO: MODELOS E IMPORTAÇÃO
@@ -2139,6 +2420,13 @@ def exibir_painel_aluno(
     _renderizar_cartao_discente_stitch(aluno, nivel, ano, previsao, prorrog)
 
     if permitir_sugestao:
+        renderizar_agenda_eventos(
+            dados,
+            escopo_key=f"aluno_{mat}",
+            matricula_fixa=mat,
+            titulo_secao="📅 Minha Agenda de Reuniões, Bancas e Prazos",
+            subtitulo_secao="Acompanhe seus compromissos agendados e baixe o arquivo .ics para sua agenda.",
+        )
         renderizar_painel_rapido_orientando(mat)
         renderizar_formulario_orientando(dados, mat, aluno)
         st.divider()
@@ -2276,7 +2564,14 @@ def _abrir_acao_orientador(cmd: str):
     st.session_state["_sync_acao_orientador"] = cmd
 
 
-def acao_inicio(*_):
+def acao_inicio(dados, alunos, lista):
+    renderizar_agenda_eventos(
+        dados,
+        escopo_key="orientador_home",
+        matricula_fixa=None,
+        titulo_secao="📅 Agenda Geral de Eventos Agendados",
+        subtitulo_secao="Reuniões, bancas de qualificação/defesa e prazos de orientação em ordem cronológica.",
+    )
     with st.container(key="painel_orientador"):
         st.subheader("🧭 Comandos de Gestão — Acesso Rápido")
         st.caption("Selecione uma ação abaixo para abrir diretamente a tarefa desejada.")
@@ -2396,88 +2691,162 @@ def _renderizar_detalhes_sugestao(aba: str, r: pd.Series, mat: str, chave_base: 
             )
 
 
-def acao_validar(dados, alunos, lista):
-    st.subheader("✅ Validação de Sugestões Enviadas pelos Orientandos")
-    total = 0
+def _coletar_pendencias_agrupadas(dados: dict, alunos: pd.DataFrame) -> dict[str, dict]:
+    mapa_aluno = {}
+    if not alunos.empty:
+        for _, r_al in alunos.iterrows():
+            m = _txt(r_al.get("Matricula"))
+            if m:
+                mapa_aluno[m] = {
+                    "nome": _txt(r_al.get("Nome")) or f"Matrícula {m}",
+                    "nivel": _txt(r_al.get("Nivel")),
+                }
 
-    for aba, rotulo, acao_padrao in ABAS_VALIDACAO:
-        df = dados[aba]
-        pend = df[df["Validacao_Status"].astype(str).str.strip() == "Pendente validação"]
-        if pend.empty:
+    agrupado: dict[str, dict] = {}
+    for aba, rotulo_aba, acao_padrao in ABAS_VALIDACAO:
+        df = dados.get(aba, pd.DataFrame())
+        if df.empty or "Validacao_Status" not in df.columns:
             continue
-
-        total += len(pend)
-        st.markdown(f"### {rotulo} ({len(pend)} pendente(s))")
-
+        pend = df[df["Validacao_Status"].astype(str).str.strip() == "Pendente validação"]
         for idx, r in pend.iterrows():
-            mat = _txt(r.get("Matricula"))
-            nomes = filtrar_matricula(alunos, mat)["Nome"]
-            nome = _txt(nomes.iloc[0]) if not nomes.empty else "Orientando"
-            reg_id = _txt(r.get("ID")) or str(idx)
-            chave_item = f"{aba}_{idx}_{reg_id}"
-            key_mod_aberta = f"abrir_mod_{chave_item}"
-
+            mat = _txt(r.get("Matricula")) or "sem_matricula"
+            info_al = mapa_aluno.get(mat, {"nome": f"Orientando ({mat})", "nivel": ""})
+            if mat not in agrupado:
+                agrupado[mat] = {
+                    "matricula": mat,
+                    "nome": info_al["nome"],
+                    "nivel": info_al["nivel"],
+                    "itens": [],
+                }
             acao_txt, resumo_txt = _resumo_sugestao_validacao(aba, r, acao_padrao)
+            agrupado[mat]["itens"].append({
+                "aba": aba,
+                "rotulo_aba": rotulo_aba,
+                "idx": idx,
+                "row": r,
+                "reg_id": _txt(r.get("ID")) or str(idx),
+                "acao_txt": acao_txt,
+                "resumo_txt": resumo_txt,
+            })
+    return agrupado
 
-            with st.container(border=True):
-                st.markdown(f"**Orientando:** {nome} (`Mat. {mat or '—'}`) · **Registro #{reg_id}**")
-                st.markdown(f"**Ação solicitada para validação:** {acao_txt}")
-                st.markdown(f"**Resumo:** {resumo_txt}")
 
-                with st.expander("🔍 Ver detalhes completos"):
-                    _renderizar_detalhes_sugestao(aba, r, mat, chave_item)
+def acao_validar(dados, alunos, lista):
+    st.subheader("✅ Central de Validação por Orientando")
+    st.caption(
+        "Cada caixa reúne as pendências de um orientando e abre cada solicitação em bloco expansível "
+        "para análise e decisão rápida."
+    )
 
-                c_ap, c_mod, c_rj = st.columns(3)
-                if c_ap.button("✅ Aprovar", key=f"btn_ap_{chave_item}", type="primary", **FULL):
-                    dados[aba].at[idx, "Validacao_Status"] = "Aprovado"
-                    salvar_dados(dados)
-                    st.success("Sugestão aprovada!")
-                    st.rerun()
-
-                if c_mod.button("✏️ Solicitar modificações", key=f"btn_mod_{chave_item}", **FULL):
-                    st.session_state[key_mod_aberta] = not st.session_state.get(key_mod_aberta, False)
-                    st.rerun()
-
-                if c_rj.button("❌ Rejeitar", key=f"btn_rj_{chave_item}", **FULL):
-                    dados[aba].at[idx, "Validacao_Status"] = "Rejeitado"
-                    salvar_dados(dados)
-                    st.warning("Sugestão rejeitada.")
-                    st.rerun()
-
-                if st.session_state.get(key_mod_aberta, False):
-                    with st.form(f"form_mod_{chave_item}"):
-                        recomendacao = st.text_area(
-                            "Recomendações para o orientando*",
-                            placeholder="Escreva aqui o que precisa ser ajustado ou complementado...",
-                        )
-                        if st.form_submit_button("Enviar recomendação e marcar como 'Modificações solicitadas'"):
-                            if not recomendacao.strip():
-                                st.error("Escreva suas recomendações antes de enviar.")
-                            else:
-                                dados[aba].at[idx, "Validacao_Status"] = "Modificações solicitadas"
-                                if mat:
-                                    adicionar_registros(
-                                        dados,
-                                        "Orientacoes",
-                                        [{
-                                            "Matricula": mat,
-                                            "Data": datetime.today().strftime("%d/%m/%Y"),
-                                            "Pauta_Avancos": f"Solicitação de ajustes em: {acao_txt} — {resumo_txt}",
-                                            "Orientacoes_Repassadas": recomendacao.strip(),
-                                            "Proximos_Passos": "Realizar as modificações recomendadas e reenviar para validação.",
-                                            "Prazo": "",
-                                            **OFICIAL,
-                                        }],
-                                    )
-                                salvar_dados(dados)
-                                st.session_state[key_mod_aberta] = False
-                                st.info(
-                                    "Status atualizado para 'Modificações solicitadas' e recomendação registrada para o orientando."
-                                )
-                                st.rerun()
-
-    if total == 0:
+    agrupado = _coletar_pendencias_agrupadas(dados, alunos)
+    if not agrupado:
         st.info("Não há sugestões pendentes de validação no momento.")
+        return
+
+    nomes_disp = [f"{info['nome']} ({mat}) — {len(info['itens'])} pendência(s)" for mat, info in agrupado.items()]
+    mapa_rotulo_mat = {f"{info['nome']} ({mat}) — {len(info['itens'])} pendência(s)": mat for mat, info in agrupado.items()}
+
+    f1, f2 = st.columns([2.2, 1.2])
+    filtro_al = f1.selectbox("Filtrar por orientando", ["Todos os orientandos"] + nomes_disp, key="val_filtro_aluno")
+    expandir_padrao = f2.checkbox("Expandir solicitações por padrão", value=False, key="val_exp_padrao")
+
+    mats_exibir = list(agrupado.keys()) if filtro_al == "Todos os orientandos" else [mapa_rotulo_mat[filtro_al]]
+
+    for mat in mats_exibir:
+        bloco = agrupado[mat]
+        itens = bloco["itens"]
+        contagem_tipos: dict[str, int] = {}
+        for it in itens:
+            contagem_tipos[it["rotulo_aba"]] = contagem_tipos.get(it["rotulo_aba"], 0) + 1
+        resumo_tipos = " · ".join(f"{k}: {v}" for k, v in contagem_tipos.items())
+
+        with st.container(border=True):
+            c_info, c_all = st.columns([3.4, 1.3])
+            nivel_txt = f" · <span class='badge-teal'>{escape(bloco['nivel'])}</span>" if bloco["nivel"] else ""
+            c_info.markdown(
+                f"<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'>"
+                f"<span style='font-size:1.15rem;font-weight:700;color:var(--ink);'>{escape(bloco['nome'])}</span>"
+                f"<span class='stitch-meta-val-mono'>Mat. {escape(mat)}</span>"
+                f"{nivel_txt}"
+                f"<span class='badge-warning'>{len(itens)} pendente(s)</span>"
+                f"</div>"
+                f"<div style='font-size:0.84rem;color:var(--muted);margin-top:4px;'>{escape(resumo_tipos)}</div>",
+                unsafe_allow_html=True,
+            )
+            if c_all.button(
+                f"✅ Aprovar todas ({len(itens)})",
+                key=f"btn_ap_tudo_{mat}",
+                **FULL,
+            ):
+                for it in itens:
+                    dados[it["aba"]].at[it["idx"], "Validacao_Status"] = "Aprovado"
+                salvar_dados(dados)
+                st.success(f"Todas as {len(itens)} pendências de {bloco['nome']} foram aprovadas!")
+                st.rerun()
+
+            st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+
+            for it in itens:
+                aba = it["aba"]
+                idx = it["idx"]
+                r = it["row"]
+                reg_id = it["reg_id"]
+                chave_item = f"{aba}_{idx}_{reg_id}_{mat}"
+                key_mod_aberta = f"abrir_mod_{chave_item}"
+
+                titulo_exp = f"{it['rotulo_aba']} · {it['acao_txt']} — {it['resumo_txt']} (#{reg_id})"
+                with st.expander(titulo_exp, expanded=expandir_padrao):
+                    _renderizar_detalhes_sugestao(aba, r, mat, chave_item)
+                    st.divider()
+
+                    c_ap, c_mod, c_rj = st.columns(3)
+                    if c_ap.button("✅ Aprovar", key=f"btn_ap_{chave_item}", type="primary", **FULL):
+                        dados[aba].at[idx, "Validacao_Status"] = "Aprovado"
+                        salvar_dados(dados)
+                        st.success("Sugestão aprovada!")
+                        st.rerun()
+
+                    if c_mod.button("✏️ Solicitar modificações", key=f"btn_mod_{chave_item}", **FULL):
+                        st.session_state[key_mod_aberta] = not st.session_state.get(key_mod_aberta, False)
+                        st.rerun()
+
+                    if c_rj.button("❌ Rejeitar", key=f"btn_rj_{chave_item}", **FULL):
+                        dados[aba].at[idx, "Validacao_Status"] = "Rejeitado"
+                        salvar_dados(dados)
+                        st.warning("Sugestão rejeitada.")
+                        st.rerun()
+
+                    if st.session_state.get(key_mod_aberta, False):
+                        with st.form(f"form_mod_{chave_item}"):
+                            recomendacao = st.text_area(
+                                "Recomendações para o orientando*",
+                                placeholder="Escreva aqui o que precisa ser ajustado ou complementado...",
+                            )
+                            if st.form_submit_button("Enviar recomendação e marcar como 'Modificações solicitadas'"):
+                                if not recomendacao.strip():
+                                    st.error("Escreva suas recomendações antes de enviar.")
+                                else:
+                                    dados[aba].at[idx, "Validacao_Status"] = "Modificações solicitadas"
+                                    if mat and mat != "sem_matricula":
+                                        adicionar_registros(
+                                            dados,
+                                            "Orientacoes",
+                                            [{
+                                                "Matricula": mat,
+                                                "Data": datetime.today().strftime("%d/%m/%Y"),
+                                                "Pauta_Avancos": f"Solicitação de ajustes em: {it['acao_txt']} — {it['resumo_txt']}",
+                                                "Orientacoes_Repassadas": recomendacao.strip(),
+                                                "Proximos_Passos": "Realizar as modificações recomendadas e reenviar para validação.",
+                                                "Prazo": "",
+                                                **OFICIAL,
+                                            }],
+                                        )
+                                    salvar_dados(dados)
+                                    st.session_state[key_mod_aberta] = False
+                                    st.info(
+                                        "Status atualizado para 'Modificações solicitadas' e recomendação registrada."
+                                    )
+                                    st.rerun()
 
 
 def acao_reunioes(dados, alunos, lista):
@@ -2679,10 +3048,7 @@ def acao_reunioes(dados, alunos, lista):
         st.info("Nenhuma reunião agendada ainda.")
     for idx, rn in df_reun.iloc[::-1].iterrows():
         dt_str = _txt(rn.get("Data_Reuniao"))
-        try:
-            dt_obj = datetime.strptime(dt_str, "%d/%m/%Y").date()
-        except Exception:
-            dt_obj = date.today()
+        dt_obj = _parsear_data_generica(dt_str) or date.today()
         hora_r = _txt(rn.get("Hora")) or "14:00"
         local_r, pauta_r = _txt(rn.get("Local_Link")), _txt(rn.get("Pauta"))
         dest_r, cc_r = _txt(rn.get("Email_Orientando")), _txt(rn.get("Email_Orientador"))
@@ -3251,7 +3617,7 @@ def portal_orientando(dados: dict):
         renderizar_painel_rapido_orientando("visitante")
         st.info(
             "Informe sua **Matrícula** e **E-mail** acima e clique em **Consultar Meus Dados** "
-            "para abrir o painel completo do orientando."
+            "para abrir o painel completo do orientando e seus eventos agendados."
         )
         return
     df = dados["Orientandos"]
