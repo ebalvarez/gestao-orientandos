@@ -810,9 +810,12 @@ def _pg():
 def _garantir_tabelas_pg(url: str):
     with _pg() as conn, conn.cursor() as cur:
         for aba, colunas in ESTRUTURA_ABAS.items():
+            tabela = _tabela_pg(aba)
             definicoes = [f"{_q(c)} TEXT" for c in colunas] + [f"{COL_ORDEM} INTEGER"]
-            cur.execute(f"CREATE TABLE IF NOT EXISTS {_tabela_pg(aba)} ({', '.join(definicoes)})")
-            cur.execute(f"ALTER TABLE {_tabela_pg(aba)} " + ", ".join(f"ADD COLUMN IF NOT EXISTS {d}" for d in definicoes))
+            cur.execute(f"CREATE TABLE IF NOT EXISTS {tabela} ({', '.join(definicoes)})")
+            for col in colunas:
+                cur.execute(f"ALTER TABLE {tabela} ADD COLUMN IF NOT EXISTS {_q(col)} TEXT")
+            cur.execute(f"ALTER TABLE {tabela} ADD COLUMN IF NOT EXISTS {COL_ORDEM} INTEGER")
 
 
 def inicializar_banco():
