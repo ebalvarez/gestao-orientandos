@@ -7,3 +7,9 @@ env/
 .streamlit/secrets.toml
 controle_orientandos.xlsx
 planos_trabalho/
+
+# Segredos e dados locais (não subir para o GitHub)
+.streamlit/secrets.toml
+.env
+controle_orientandos.xlsx
+planos_trabalho/

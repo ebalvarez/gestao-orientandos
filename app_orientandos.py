@@ -1193,10 +1193,15 @@ def enviar_email_smtp(
         if ocultos:
             msg["Bcc"] = ", ".join(ocultos)
         msg.set_content(corpo)
-        with smtplib.SMTP(host, port, timeout=15) as server:
-            server.starttls()
-            server.login(user, senha)
-            server.send_message(msg)
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, timeout=15) as server:
+                server.login(user, senha)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=15) as server:
+                server.starttls()
+                server.login(user, senha)
+                server.send_message(msg)
         return True, "E-mail enviado com sucesso!"
     except Exception as exc:
         return False, f"Falha ao enviar e-mail: {exc}"
@@ -1215,27 +1220,37 @@ def enviar_lote_personalizado_smtp(
     enviados = 0
     erros = []
     cc_limpo = email_cc.strip()
+
+    def _despachar(server):
+        nonlocal enviados
+        for nome, email_dest in itens:
+            email_limpo = email_dest.strip()
+            if not email_limpo:
+                erros.append(f"{nome}: sem e-mail cadastrado")
+                continue
+            try:
+                msg = EmailMessage()
+                msg["Subject"] = assunto
+                msg["From"] = remetente
+                msg["To"] = email_limpo
+                if cc_limpo:
+                    msg["Cc"] = cc_limpo
+                msg.set_content(modelo_corpo.replace("{nome}", nome))
+                server.send_message(msg)
+                enviados += 1
+            except Exception as exc_item:
+                erros.append(f"{nome} ({email_limpo}): {exc_item}")
+
     try:
-        with smtplib.SMTP(host, port, timeout=20) as server:
-            server.starttls()
-            server.login(user, senha)
-            for nome, email_dest in itens:
-                email_limpo = email_dest.strip()
-                if not email_limpo:
-                    erros.append(f"{nome}: sem e-mail cadastrado")
-                    continue
-                try:
-                    msg = EmailMessage()
-                    msg["Subject"] = assunto
-                    msg["From"] = remetente
-                    msg["To"] = email_limpo
-                    if cc_limpo:
-                        msg["Cc"] = cc_limpo
-                    msg.set_content(modelo_corpo.replace("{nome}", nome))
-                    server.send_message(msg)
-                    enviados += 1
-                except Exception as exc_item:
-                    erros.append(f"{nome} ({email_limpo}): {exc_item}")
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, timeout=20) as server:
+                server.login(user, senha)
+                _despachar(server)
+        else:
+            with smtplib.SMTP(host, port, timeout=20) as server:
+                server.starttls()
+                server.login(user, senha)
+                _despachar(server)
     except Exception as exc_conn:
         erros.append(f"Falha na conexão SMTP: {exc_conn}")
     return enviados, erros
