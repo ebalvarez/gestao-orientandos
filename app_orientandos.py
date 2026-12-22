@@ -35,7 +35,7 @@ ARQUIVO_DB = "controle_orientandos.xlsx"
 PASTA_PLANOS = "planos_trabalho"
 SENHA_ORIENTADOR_PADRAO = "admin2026"
 SENHA_ORIENTADOR = _segredo("SENHA_ORIENTADOR", "SENHA_ORIENTADOR", SENHA_ORIENTADOR_PADRAO)
-EMAIL_ORIENTADOR_PADRAO = ""
+EMAIL_ORIENTADOR_PADRAO = _segredo("EMAIL_ORIENTADOR", "EMAIL_ORIENTADOR", "")
 CANDIDATOS_LOGO = [
     "Gemini_Generated_Image_v48pvuv48pvuv48p.jpg",
     "logo_orientandos.jpg",
@@ -228,7 +228,7 @@ ESTRUTURA_ABAS = {
     ).split(),
     "Orientacoes": (
         "ID Matricula Data Pauta_Avancos Orientacoes_Repassadas Proximos_Passos Prazo "
-        "Validacao_Status Origem_Registro"
+        "Arquivo_Anexo Validacao_Status Origem_Registro"
     ).split(),
     "Atividades": "ID Matricula Data Descricao_Atividade Horas_Creditos Validacao_Status Origem_Registro".split(),
     "Reunioes": (
@@ -503,15 +503,9 @@ section[data-testid="stSidebar"] {
     padding: 12px 16px;
     margin-bottom: 10px;
 }
-.agenda-event-card.tipo-reuniao {
-    border-left-color: var(--teal);
-}
-.agenda-event-card.tipo-banca {
-    border-left-color: var(--purple);
-}
-.agenda-event-card.tipo-prazo {
-    border-left-color: var(--open-access);
-}
+.agenda-event-card.tipo-reuniao { border-left-color: var(--teal); }
+.agenda-event-card.tipo-banca { border-left-color: var(--purple); }
+.agenda-event-card.tipo-prazo { border-left-color: var(--open-access); }
 .agenda-event-top {
     display: flex;
     justify-content: space-between;
@@ -604,45 +598,17 @@ div[data-testid="stDataFrame"] > div, div[data-testid="stDataEditor"] > div {
 }
 
 @media (max-width: 768px) {
-    .block-container {
-        padding-left: 0.9rem !important;
-        padding-right: 0.9rem !important;
-        padding-top: 1rem !important;
-    }
-    .stitch-header-card, .stitch-student-card {
-        padding: 16px;
-    }
-    .stitch-h1 {
-        font-size: 1.65rem;
-    }
-    .stitch-meta-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .topic-desc-row {
-        flex-direction: column;
-        gap: 4px;
-    }
-    h2 {
-        font-size: 1.3rem !important;
-    }
-    h3 {
-        font-size: 1.12rem !important;
-    }
-    div[data-testid="stHorizontalBlock"] {
-        flex-direction: column !important;
-        gap: 0.5rem !important;
-    }
-    div[data-testid="stHorizontalBlock"] > div[data-testid="column"] {
-        width: 100% !important;
-        flex: 1 1 100% !important;
-        min-width: 100% !important;
-    }
-    div[data-testid="stMetricValue"] {
-        font-size: 1.35rem !important;
-    }
-    button[kind="primary"], button[kind="secondary"], .stDownloadButton > button {
-        width: 100% !important;
-    }
+    .block-container { padding-left: 0.9rem !important; padding-right: 0.9rem !important; padding-top: 1rem !important; }
+    .stitch-header-card, .stitch-student-card { padding: 16px; }
+    .stitch-h1 { font-size: 1.65rem; }
+    .stitch-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .topic-desc-row { flex-direction: column; gap: 4px; }
+    h2 { font-size: 1.3rem !important; }
+    h3 { font-size: 1.12rem !important; }
+    div[data-testid="stHorizontalBlock"] { flex-direction: column !important; gap: 0.5rem !important; }
+    div[data-testid="stHorizontalBlock"] > div[data-testid="column"] { width: 100% !important; flex: 1 1 100% !important; min-width: 100% !important; }
+    div[data-testid="stMetricValue"] { font-size: 1.35rem !important; }
+    button[kind="primary"], button[kind="secondary"], .stDownloadButton > button { width: 100% !important; }
 }
 </style>
 """
@@ -685,7 +651,6 @@ def renderizar_logo_sidebar():
 
 
 def _txt(v) -> str:
-    """Texto limpo; None e NaN viram string vazia (evita 'nan' na tela)."""
     return "" if v is None or pd.isna(v) else str(v).strip()
 
 
@@ -701,13 +666,11 @@ def _bytes(obj) -> bytes:
 
 
 def _chave_form(prefixo: str, mat: str) -> str:
-    """Gera uma chave única por orientando e versão de limpeza para resetar campos ao trocar/salvar."""
     versao = st.session_state.get(f"_reset_{prefixo}_{mat}", 0)
     return f"{prefixo}_{mat}_{versao}"
 
 
 def _resetar_form(prefixo: str, mat: str):
-    """Incrementa a versão do formulário para que os widgets reabram zerados na próxima renderização."""
     chave = f"_reset_{prefixo}_{mat}"
     st.session_state[chave] = st.session_state.get(chave, 0) + 1
 
@@ -728,7 +691,6 @@ def _parsear_data_banca(texto: str) -> date:
 
 
 def _parsear_hora_banca(texto: str) -> time:
-    """Converte 'HH:MM' ou 'HH:MM:SS' para time; se vazio/inválido, retorna 14:00."""
     t = _txt(texto)
     for fmt in ("%H:%M", "%H:%M:%S"):
         if t:
@@ -791,7 +753,6 @@ def _matricula_participa_evento(celula_mat: str, mat_alvo: str) -> bool:
 
 
 def aprovados(df: pd.DataFrame) -> pd.DataFrame:
-    """Registros oficiais (Aprovado, Oficial ou sem status)."""
     mascara = df["Validacao_Status"].map(lambda v: _txt(v) in ("", "Aprovado", "Oficial")).astype(bool)
     return df[mascara]
 
@@ -1029,6 +990,19 @@ def salvar_anexo_plano(arquivo, matricula: str) -> str:
     return nome
 
 
+def _renderizar_botao_anexo(arq: str, key_prefix: str):
+    nome = _txt(arq)
+    caminho = os.path.join(PASTA_PLANOS, nome)
+    if nome and os.path.exists(caminho):
+        with open(caminho, "rb") as f_anexo:
+            st.download_button(
+                label=f"📎 Baixar documento anexado ({nome})",
+                data=f_anexo.read(),
+                file_name=nome,
+                key=f"{key_prefix}_{nome}",
+            )
+
+
 def calcular_resumo_creditos(nivel: str, df_aluno: pd.DataFrame) -> dict:
     regras = obter_regras_nivel(nivel)
     validos = aprovados(df_aluno)
@@ -1151,11 +1125,197 @@ def salvar_banca_etapa(dados: dict, mat: str, registro: dict):
         adicionar_registros(dados, "Bancas", [{"Matricula": mat, **registro}])
 
 
+# ============================================================ E-MAIL, NOTIFICAÇÕES BIDIRECIONAIS E CALENDÁRIO
+
+
+def gerar_ics_reuniao(titulo: str, data_dt: date, hora_str: str, local: str, descricao: str) -> str:
+    try:
+        partes = str(hora_str).strip().split(":")
+        hh, mm = int(partes[0]), (int(partes[1]) if len(partes) > 1 else 0)
+    except Exception:
+        hh, mm = 14, 0
+    inicio = datetime(data_dt.year, data_dt.month, data_dt.day, hh, mm)
+    fim = inicio + timedelta(hours=1)
+    desc = str(descricao).replace("\r\n", "\\n").replace("\n", "\\n")
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Gestao Orientandos//PT\r\nBEGIN:VEVENT\r\n"
+        f"DTSTAMP:{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}\r\n"
+        f"DTSTART:{inicio:%Y%m%dT%H%M00}\r\nDTEND:{fim:%Y%m%dT%H%M00}\r\n"
+        f"SUMMARY:{titulo}\r\nLOCATION:{local}\r\nDESCRIPTION:{desc}\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+
+def _obter_config_smtp() -> tuple[str, int, str, str, str]:
+    try:
+        cfg = dict(st.secrets.get("smtp", {}))
+    except Exception:
+        cfg = {}
+    host = cfg.get("host") or os.environ.get("SMTP_HOST", "")
+    port = int(cfg.get("port") or os.environ.get("SMTP_PORT", 587))
+    user = cfg.get("user") or os.environ.get("SMTP_USER", "")
+    senha = cfg.get("password") or os.environ.get("SMTP_PASS", "")
+    remetente = cfg.get("from_email") or os.environ.get("SMTP_FROM", user)
+    return host, port, user, senha, remetente
+
+
+def _email_orientador_destino(dados: dict) -> str:
+    if EMAIL_ORIENTADOR_PADRAO.strip():
+        return EMAIL_ORIENTADOR_PADRAO.strip()
+    df_reun = dados.get("Reunioes", pd.DataFrame())
+    if not df_reun.empty and "Email_Orientador" in df_reun.columns:
+        vals = [_txt(v) for v in df_reun["Email_Orientador"].dropna().tolist() if _txt(v)]
+        if vals:
+            return vals[-1]
+    _, _, user, _, remetente = _obter_config_smtp()
+    return _txt(remetente or user)
+
+
+def enviar_email_smtp(
+    destinatarios: list[str], assunto: str, corpo: str, bcc: list[str] | None = None
+) -> tuple[bool, str]:
+    host, port, user, senha, remetente = _obter_config_smtp()
+    dest = [d.strip() for d in destinatarios if d and str(d).strip()]
+    ocultos = [b.strip() for b in (bcc or []) if b and str(b).strip()]
+
+    if not dest and not ocultos:
+        return False, "Nenhum e-mail de destinatário informado."
+    if not (host and user and senha and remetente):
+        return (
+            False,
+            "SMTP não configurado em secrets/variáveis de ambiente. Use o link 'Abrir E-mail Pronto' ou configure SMTP.",
+        )
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = assunto
+        msg["From"] = remetente
+        msg["To"] = ", ".join(dest) if dest else remetente
+        if ocultos:
+            msg["Bcc"] = ", ".join(ocultos)
+        msg.set_content(corpo)
+        with smtplib.SMTP(host, port, timeout=15) as server:
+            server.starttls()
+            server.login(user, senha)
+            server.send_message(msg)
+        return True, "E-mail enviado com sucesso!"
+    except Exception as exc:
+        return False, f"Falha ao enviar e-mail: {exc}"
+
+
+def enviar_lote_personalizado_smtp(
+    itens: list[tuple[str, str]],
+    assunto: str,
+    modelo_corpo: str,
+    email_cc: str = "",
+) -> tuple[int, list[str]]:
+    host, port, user, senha, remetente = _obter_config_smtp()
+    if not (host and user and senha and remetente):
+        return 0, ["SMTP não configurado em secrets/variáveis de ambiente."]
+
+    enviados = 0
+    erros = []
+    cc_limpo = email_cc.strip()
+    try:
+        with smtplib.SMTP(host, port, timeout=20) as server:
+            server.starttls()
+            server.login(user, senha)
+            for nome, email_dest in itens:
+                email_limpo = email_dest.strip()
+                if not email_limpo:
+                    erros.append(f"{nome}: sem e-mail cadastrado")
+                    continue
+                try:
+                    msg = EmailMessage()
+                    msg["Subject"] = assunto
+                    msg["From"] = remetente
+                    msg["To"] = email_limpo
+                    if cc_limpo:
+                        msg["Cc"] = cc_limpo
+                    msg.set_content(modelo_corpo.replace("{nome}", nome))
+                    server.send_message(msg)
+                    enviados += 1
+                except Exception as exc_item:
+                    erros.append(f"{nome} ({email_limpo}): {exc_item}")
+    except Exception as exc_conn:
+        erros.append(f"Falha na conexão SMTP: {exc_conn}")
+    return enviados, erros
+
+
+def _notificar_orientador_por_alteracao(
+    dados: dict, mat: str, secao: str, campos_alterados: list[str], detalhe_anexo: str = ""
+):
+    """Notificação simples para o orientador quando o discente insere ou modifica informações."""
+    dest_ori = _email_orientador_destino(dados)
+    if not dest_ori:
+        return
+
+    match = filtrar_matricula(dados.get("Orientandos", pd.DataFrame()), mat)
+    nome_aluno = _txt(match.iloc[0].get("Nome")) if not match.empty else f"Matrícula {mat}"
+    campos_txt = ", ".join(c for c in campos_alterados if c) or "dados do registro"
+    chave_notif = f"_notif_ori_{mat}_{secao}_{campos_txt}_{detalhe_anexo}"
+    agora = datetime.now().timestamp()
+    if (agora - st.session_state.get(chave_notif, 0.0)) < 12.0:
+        return
+
+    assunto = f"Atualização do orientando: {nome_aluno} ({secao})"
+    linhas = [
+        f"O(a) orientando(a) {nome_aluno} (Mat. {mat}) modificou/inseriu informações em {secao}.",
+        f"Campos alterados: {campos_txt}.",
+    ]
+    if detalhe_anexo:
+        linhas.append(f"Arquivo anexado: {detalhe_anexo}.")
+    linhas.append("Acesse o Painel do Orientador -> Validar Sugestões dos Orientandos para revisar.")
+
+    ok, msg = enviar_email_smtp([dest_ori], assunto, "\n".join(linhas))
+    st.session_state[chave_notif] = agora
+    if ok:
+        st.caption(f"✉️ Orientador notificado por e-mail ({dest_ori}).")
+    else:
+        st.caption(f"ℹ️ Registro salvo; notificação por e-mail não enviada ({msg}).")
+
+
+def _notificar_orientando_por_atualizacao(
+    dados: dict, mat: str, titulo_atualizacao: str, resumo: str, prazo: str = "", arquivo_anexo: str = ""
+):
+    """Notificação para o orientando quando o orientador insere orientação/avanço ou envia revisão."""
+    match = filtrar_matricula(dados.get("Orientandos", pd.DataFrame()), mat)
+    if match.empty:
+        return
+    aluno = match.iloc[0]
+    email_aluno = _txt(aluno.get("Email"))
+    nome_aluno = _txt(aluno.get("Nome")) or f"Matrícula {mat}"
+    if not email_aluno:
+        st.caption("ℹ️ Orientando sem e-mail cadastrado; notificação não enviada.")
+        return
+
+    assunto = f"Nova atualização de orientação — {titulo_atualizacao}"
+    linhas = [
+        f"Olá, {nome_aluno},",
+        "",
+        f"Seu orientador registrou uma atualização em: {titulo_atualizacao}.",
+    ]
+    if resumo:
+        linhas.append(f"Resumo: {resumo}")
+    if prazo:
+        linhas.append(f"Prazo informado: {prazo}")
+    if arquivo_anexo:
+        linhas.append(
+            f"Documento revisado anexado no portal: {arquivo_anexo} "
+            "(acesse Portal do Orientando -> Orientações e Avanços para baixar)."
+        )
+    linhas.extend(["", "Atenciosamente,", "Orientação Acadêmica"])
+
+    ok, msg = enviar_email_smtp([email_aluno], assunto, "\n".join(linhas))
+    if ok:
+        st.caption(f"✉️ Orientando notificado por e-mail ({email_aluno}).")
+    else:
+        st.caption(f"ℹ️ Registro salvo; notificação por e-mail não enviada ({msg}).")
+
+
 # ============================================================ AGENDA UNIFICADA (ESTILO GOOGLE AGENDA)
 
 
 def coletar_eventos_agenda(dados: dict, matricula_filtro: str | None = None) -> list[dict]:
-    """Reúne reuniões, bancas e prazos de orientação em ordem cronológica."""
     alunos_df = dados.get("Orientandos", pd.DataFrame())
     mapa_nomes = {}
     if not alunos_df.empty:
@@ -1166,7 +1326,6 @@ def coletar_eventos_agenda(dados: dict, matricula_filtro: str | None = None) -> 
 
     eventos: list[dict] = []
 
-    # 1. Reuniões
     df_reun = dados.get("Reunioes", pd.DataFrame())
     if not df_reun.empty:
         for idx, r in df_reun.iterrows():
@@ -1178,8 +1337,6 @@ def coletar_eventos_agenda(dados: dict, matricula_filtro: str | None = None) -> 
             nome_exib = _txt(r.get("Nome_Orientando"))
             if matricula_filtro and matricula_filtro in mapa_nomes:
                 nome_exib = mapa_nomes[matricula_filtro]
-            pauta = _txt(r.get("Pauta"))
-            local = _txt(r.get("Local_Link"))
             eventos.append({
                 "id_unico": f"reun_{idx}",
                 "categoria": "Reunião",
@@ -1189,14 +1346,12 @@ def coletar_eventos_agenda(dados: dict, matricula_filtro: str | None = None) -> 
                 "data_str": _txt(r.get("Data_Reuniao")) or "Sem data",
                 "hora_str": hora_txt,
                 "titulo": f"Reunião de Orientação — {nome_exib or mat_cel}",
-                "subtitulo": pauta or "Acompanhamento de orientação",
-                "local": local or "A combinar",
+                "subtitulo": _txt(r.get("Pauta")) or "Acompanhamento de orientação",
+                "local": _txt(r.get("Local_Link")) or "A combinar",
                 "matricula": mat_cel,
                 "orientando": nome_exib or mat_cel,
-                "status_extra": _txt(r.get("Email_Enviado")),
             })
 
-    # 2. Bancas (Qualificação e Defesa)
     df_ban = dados.get("Bancas", pd.DataFrame())
     if not df_ban.empty:
         for idx, r in df_ban.iterrows():
@@ -1223,10 +1378,8 @@ def coletar_eventos_agenda(dados: dict, matricula_filtro: str | None = None) -> 
                 "local": _txt(r.get("Local_Link")) or "A definir",
                 "matricula": mat_cel,
                 "orientando": nome_al,
-                "status_extra": resultado,
             })
 
-    # 3. Prazos registrados em Orientações
     df_ori = dados.get("Orientacoes", pd.DataFrame())
     if not df_ori.empty:
         for idx, r in df_ori.iterrows():
@@ -1252,19 +1405,16 @@ def coletar_eventos_agenda(dados: dict, matricula_filtro: str | None = None) -> 
                 "local": "Acompanhamento de orientação",
                 "matricula": mat_cel,
                 "orientando": nome_al,
-                "status_extra": prazo_txt,
             })
 
     hoje = date.today()
-
-    def _chave_ordenacao(ev: dict):
-        d = ev["data_obj"]
-        if d is None:
-            return (2, date.max, ev["hora_str"])
-        passado = 1 if d < hoje else 0
-        return (passado, d, ev["hora_str"])
-
-    eventos.sort(key=_chave_ordenacao)
+    eventos.sort(
+        key=lambda ev: (
+            2 if ev["data_obj"] is None else (1 if ev["data_obj"] < hoje else 0),
+            ev["data_obj"] or date.max,
+            ev["hora_str"],
+        )
+    )
     return eventos
 
 
@@ -1298,11 +1448,9 @@ def renderizar_agenda_eventos(
             key=f"ag_tipo_{escopo_key}",
         )
 
-        opcoes_aluno = ["Todos"]
         if not matricula_fixa:
             nomes_disp = sorted({ev["orientando"] for ev in eventos if ev["orientando"]})
-            opcoes_aluno += nomes_disp
-            aluno_filtro = f3.selectbox("Orientando", opcoes_aluno, key=f"ag_al_{escopo_key}")
+            aluno_filtro = f3.selectbox("Orientando", ["Todos"] + nomes_disp, key=f"ag_al_{escopo_key}")
         else:
             aluno_filtro = "Todos"
             f3.markdown(
@@ -1311,18 +1459,14 @@ def renderizar_agenda_eventos(
                 unsafe_allow_html=True,
             )
 
-        filtrados = []
-        for ev in eventos:
-            d = ev["data_obj"]
-            if periodo_filtro == "Próximos e hoje" and d is not None and d < hoje:
-                continue
-            if periodo_filtro == "Concluídos / Passados" and (d is None or d >= hoje):
-                continue
-            if tipo_filtro != "Todos" and ev["categoria"] != tipo_filtro:
-                continue
-            if aluno_filtro != "Todos" and ev["orientando"] != aluno_filtro:
-                continue
-            filtrados.append(ev)
+        filtrados = [
+            ev
+            for ev in eventos
+            if not (periodo_filtro == "Próximos e hoje" and ev["data_obj"] is not None and ev["data_obj"] < hoje)
+            and not (periodo_filtro == "Concluídos / Passados" and (ev["data_obj"] is None or ev["data_obj"] >= hoje))
+            and (tipo_filtro == "Todos" or ev["categoria"] == tipo_filtro)
+            and (aluno_filtro == "Todos" or ev["orientando"] == aluno_filtro)
+        ]
 
         if not filtrados:
             st.info("Nenhum evento corresponde aos filtros selecionados.")
@@ -1553,110 +1697,6 @@ def extrair_itens_plano_arquivo(arquivo) -> tuple[pd.DataFrame, str]:
         return vazio, f"Erro ao interpretar o arquivo: {exc}"
 
 
-# ============================================================ E-MAIL E CALENDÁRIO
-
-
-def gerar_ics_reuniao(titulo: str, data_dt: date, hora_str: str, local: str, descricao: str) -> str:
-    try:
-        partes = str(hora_str).strip().split(":")
-        hh, mm = int(partes[0]), (int(partes[1]) if len(partes) > 1 else 0)
-    except Exception:
-        hh, mm = 14, 0
-    inicio = datetime(data_dt.year, data_dt.month, data_dt.day, hh, mm)
-    fim = inicio + timedelta(hours=1)
-    desc = str(descricao).replace("\r\n", "\\n").replace("\n", "\\n")
-    return (
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Gestao Orientandos//PT\r\nBEGIN:VEVENT\r\n"
-        f"DTSTAMP:{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}\r\n"
-        f"DTSTART:{inicio:%Y%m%dT%H%M00}\r\nDTEND:{fim:%Y%m%dT%H%M00}\r\n"
-        f"SUMMARY:{titulo}\r\nLOCATION:{local}\r\nDESCRIPTION:{desc}\r\n"
-        "END:VEVENT\r\nEND:VCALENDAR\r\n"
-    )
-
-
-def _obter_config_smtp() -> tuple[str, int, str, str, str]:
-    try:
-        cfg = dict(st.secrets.get("smtp", {}))
-    except Exception:
-        cfg = {}
-    host = cfg.get("host") or os.environ.get("SMTP_HOST", "")
-    port = int(cfg.get("port") or os.environ.get("SMTP_PORT", 587))
-    user = cfg.get("user") or os.environ.get("SMTP_USER", "")
-    senha = cfg.get("password") or os.environ.get("SMTP_PASS", "")
-    remetente = cfg.get("from_email") or os.environ.get("SMTP_FROM", user)
-    return host, port, user, senha, remetente
-
-
-def enviar_email_smtp(
-    destinatarios: list[str], assunto: str, corpo: str, bcc: list[str] | None = None
-) -> tuple[bool, str]:
-    host, port, user, senha, remetente = _obter_config_smtp()
-    dest = [d.strip() for d in destinatarios if d and str(d).strip()]
-    ocultos = [b.strip() for b in (bcc or []) if b and str(b).strip()]
-
-    if not dest and not ocultos:
-        return False, "Nenhum e-mail de destinatário informado."
-    if not (host and user and senha and remetente):
-        return (
-            False,
-            "SMTP não configurado em secrets/variáveis de ambiente. Use o link 'Abrir E-mail Pronto' ou configure SMTP.",
-        )
-    try:
-        msg = EmailMessage()
-        msg["Subject"] = assunto
-        msg["From"] = remetente
-        msg["To"] = ", ".join(dest) if dest else remetente
-        if ocultos:
-            msg["Bcc"] = ", ".join(ocultos)
-        msg.set_content(corpo)
-        with smtplib.SMTP(host, port, timeout=15) as server:
-            server.starttls()
-            server.login(user, senha)
-            server.send_message(msg)
-        return True, "E-mail enviado com sucesso!"
-    except Exception as exc:
-        return False, f"Falha ao enviar e-mail: {exc}"
-
-
-def enviar_lote_personalizado_smtp(
-    itens: list[tuple[str, str]],
-    assunto: str,
-    modelo_corpo: str,
-    email_cc: str = "",
-) -> tuple[int, list[str]]:
-    host, port, user, senha, remetente = _obter_config_smtp()
-    if not (host and user and senha and remetente):
-        return 0, ["SMTP não configurado em secrets/variáveis de ambiente."]
-
-    enviados = 0
-    erros = []
-    cc_limpo = email_cc.strip()
-    try:
-        with smtplib.SMTP(host, port, timeout=20) as server:
-            server.starttls()
-            server.login(user, senha)
-            for nome, email_dest in itens:
-                email_limpo = email_dest.strip()
-                if not email_limpo:
-                    erros.append(f"{nome}: sem e-mail cadastrado")
-                    continue
-                try:
-                    msg = EmailMessage()
-                    msg["Subject"] = assunto
-                    msg["From"] = remetente
-                    msg["To"] = email_limpo
-                    if cc_limpo:
-                        msg["Cc"] = cc_limpo
-                    msg.set_content(modelo_corpo.replace("{nome}", nome))
-                    server.send_message(msg)
-                    enviados += 1
-                except Exception as exc_item:
-                    erros.append(f"{nome} ({email_limpo}): {exc_item}")
-    except Exception as exc_conn:
-        erros.append(f"Falha na conexão SMTP: {exc_conn}")
-    return enviados, erros
-
-
 # ============================================================ COMPONENTES: PLANO DE TRABALHO
 
 MODELOS_PLANO = [
@@ -1718,10 +1758,6 @@ def bloco_importacao_plano_arquivo(dados: dict, mat: str, padrao: dict, prefixo_
     if df_extraido.empty:
         return
 
-    st.caption(
-        "Confira ou ajuste os campos reconhecidos abaixo antes de preencher automaticamente "
-        "a seção do Plano de Trabalho:"
-    )
     linha0 = df_extraido.iloc[0]
     df_vert = pd.DataFrame([
         {"Campo": c, "Seção / Item": ROTULOS_CAMPOS_PLANO[c], "Valor": _txt(linha0.get(c))}
@@ -1731,10 +1767,14 @@ def bloco_importacao_plano_arquivo(dados: dict, mat: str, padrao: dict, prefixo_
 
     if st.button("📥 Preencher Plano de Trabalho Automaticamente", key=f"btn_imp_plano_{prefixo_key}_{mat}"):
         reg = _registro_vazio()
+        campos_preenchidos = []
         for _, r in df_editado.iterrows():
             chave = _normalizar_chave_campo(r.get("Campo")) or _normalizar_chave_campo(r.get("Seção / Item"))
+            val = _txt(r.get("Valor"))
             if chave:
-                reg[chave] = _txt(r.get("Valor"))
+                reg[chave] = val
+                if val:
+                    campos_preenchidos.append(ROTULOS_CAMPOS_PLANO.get(chave, chave))
         df_valido = _limpar_df_plano_estruturado(pd.DataFrame([reg]))
         if df_valido.empty:
             st.error("Preencha pelo menos um campo relevante do plano antes de importar.")
@@ -1750,6 +1790,10 @@ def bloco_importacao_plano_arquivo(dados: dict, mat: str, padrao: dict, prefixo_
             st.warning("Este plano de trabalho já foi enviado recentemente. Evitamos a duplicação.")
             return
         adicionar_registros(dados, "Plano_Trabalho", registros)
+        if padrao.get("Validacao_Status") == "Pendente validação":
+            _notificar_orientador_por_alteracao(
+                dados, mat, "Plano de Trabalho (upload)", campos_preenchidos, detalhe_anexo=nome_salvo
+            )
         st.success("Plano de trabalho preenchido e salvo automaticamente!")
         st.rerun()
 
@@ -1824,16 +1868,7 @@ def _renderizar_ficha_plano_estruturado(item: pd.Series, mat: str, idx_key: str)
                 else:
                     st.markdown(f"- **{ROTULOS_CAMPOS_PLANO[c]}:** {val}")
 
-        arq = _txt(item.get("Arquivo_Anexo"))
-        caminho = os.path.join(PASTA_PLANOS, arq)
-        if arq and os.path.exists(caminho):
-            with open(caminho, "rb") as f_anexo:
-                st.download_button(
-                    label=f"📎 Baixar Arquivo Anexado ({arq})",
-                    data=f_anexo.read(),
-                    file_name=arq,
-                    key=f"dl_pt_{mat}_{item.get('ID', '')}_{idx_key}_{arq}",
-                )
+        _renderizar_botao_anexo(item.get("Arquivo_Anexo"), f"dl_pt_{mat}_{item.get('ID', '')}_{idx_key}")
 
 
 def _consolidar_etapas_cronograma(etapas: list[dict]) -> str:
@@ -1863,11 +1898,6 @@ def _bloco_cronograma_duplicavel(key_prefix: str, mat: str) -> str:
     etapas = st.session_state.setdefault(state_key, [{"etapa": "Etapa 1", "inicio": "", "fim": "", "atividade": ""}])
 
     st.markdown("#### 🗓️ Cronograma de Execução (Etapas Duplicáveis)")
-    st.caption(
-        "Preencha o período inicial e final de cada etapa, o que se pretende fazer e clique em "
-        "**Duplicar / Adicionar Etapa** até registrar a última etapa."
-    )
-
     c_add, c_rem = st.columns([1.5, 1.5])
     if c_add.button("➕ Duplicar / Adicionar Etapa", key=f"btn_add_etapa_{form_id}"):
         etapas.append({"etapa": f"Etapa {len(etapas) + 1}", "inicio": etapas[-1].get("fim", ""), "fim": "", "atividade": ""})
@@ -1916,13 +1946,7 @@ FORM_PLANO = [
         "#### 2. Resumo, Justificativa e Objetivos",
         [
             [("Resumo", "ta", "Resumo (tema, problema/hipótese, abordagem metodológica e resultados esperados)")],
-            [
-                (
-                    "Justificativa_Relevancia",
-                    "ta",
-                    "Justificativa e relevância (aplicação/revisão no mestrado; contribuição original no doutorado)",
-                )
-            ],
+            [("Justificativa_Relevancia", "ta", "Justificativa e relevância")],
             [("Objetivo_Geral", "in", "Objetivo geral (iniciado por verbo no infinitivo)")],
             [("Objetivos_Especificos", "ta", "Objetivos específicos (etapas mensuráveis)")],
         ],
@@ -1931,65 +1955,29 @@ FORM_PLANO = [
         "#### 3. Fundamentação Teórica, Metodologia e Aspectos Éticos",
         [
             [("Referencial_Teorico_Hipoteses", "ta", "Referencial teórico / Hipótese / Questões norteadoras")],
-            [("Metodologia", "ta", "Metodologia (delineamento, fontes/amostras, instrumentos, análise e validação)")],
-            [
-                (
-                    "Aspectos_Eticos_Legais",
-                    "ta",
-                    "Aspectos éticos e legais (CEP, CEUA, SISGEN ou autorizações, se aplicável)",
-                )
-            ],
+            [("Metodologia", "ta", "Metodologia")],
+            [("Aspectos_Eticos_Legais", "ta", "Aspectos éticos e legais")],
         ],
     ),
     (
         "#### 4. Disponibilização de Dados e Ciência Aberta (FAIR)",
         [
-            [("Tipos_Formatos_Dados", "ta", "Tipos e formatos dos dados (ex.: .csv, .txt, .json, .tiff, .py, .R)")],
+            [("Tipos_Formatos_Dados", "ta", "Tipos e formatos dos dados")],
+            [("Repositorio_DOI", "in", "Repositório confiável e identificador persistente / DOI")],
+            [("Metadados_Documentacao", "ta", "Metadados e documentação")],
             [
-                (
-                    "Repositorio_DOI",
-                    "in",
-                    "Repositório confiável e identificador persistente / DOI (ex.: Zenodo, SciELO Data, Figshare, GitHub)",
-                )
-            ],
-            [
-                (
-                    "Metadados_Documentacao",
-                    "ta",
-                    "Metadados e documentação (dicionário de variáveis, README.txt, padrões da área)",
-                )
-            ],
-            [
-                ("Licenciamento_Aberto", "in", "Licenciamento aberto (ex.: CC BY 4.0, MIT, GPL)"),
-                ("Prazo_Restricoes_LGPD", "in", "Prazo de abertura, restrições e LGPD (Lei nº 13.709/2018)"),
+                ("Licenciamento_Aberto", "in", "Licenciamento aberto"),
+                ("Prazo_Restricoes_LGPD", "in", "Prazo de abertura, restrições e LGPD"),
             ],
         ],
     ),
     (
         "#### 5. Atividades Complementares, Produtos, Referências e Assinaturas",
         [
-            [
-                (
-                    "Atividades_Formativas",
-                    "ta",
-                    "Atividades formativas do curso (créditos, proficiência, estágio docência, grupos/eventos)",
-                )
-            ],
-            [
-                (
-                    "Produtos_Resultados_Esperados",
-                    "ta",
-                    "Produtos e resultados esperados (dissertação/tese, artigos/preprints, dados FAIR, software, relatórios)",
-                )
-            ],
+            [("Atividades_Formativas", "ta", "Atividades formativas do curso")],
+            [("Produtos_Resultados_Esperados", "ta", "Produtos e resultados esperados")],
             [("Referencias_Bibliograficas", "ta", "Referências bibliográficas")],
-            [
-                (
-                    "Local_Data_Assinaturas",
-                    "in",
-                    "Local, data e assinaturas (Cidade/UF, DD de mês de AAAA; discente e orientador(a))",
-                )
-            ],
+            [("Local_Data_Assinaturas", "in", "Local, data e assinaturas")],
             [
                 ("Progresso_Pct", "sl", "Andamento geral (%)"),
                 ("Status", "sel", "Status"),
@@ -2047,20 +2035,23 @@ def _formulario_plano_estruturado(
         st.error("Preencha ao menos o Título provisório, Resumo, Objetivo geral ou uma etapa do Cronograma.")
         return
 
+    nome_anexo = salvar_anexo_plano(arquivo_up, mat) if arquivo_up is not None else ""
     registro = {c: (v.strip() if isinstance(v, str) else v) for c, v in valores.items()}
     registro["Progresso_Pct"] = int(registro["Progresso_Pct"])
-    registro |= {
-        "Matricula": mat,
-        "Cronograma_Semestres": cron_atual,
-        "Arquivo_Anexo": salvar_anexo_plano(arquivo_up, mat) if arquivo_up is not None else "",
-        **padrao,
-    }
+    registro |= {"Matricula": mat, "Cronograma_Semestres": cron_atual, "Arquivo_Anexo": nome_anexo, **padrao}
 
     if padrao.get("Validacao_Status") == "Pendente validação" and _plano_ja_existe_recentemente(dados, mat, registro):
         st.warning("Já existe um plano de trabalho idêntico salvo para este orientando. Evitamos a duplicação.")
         return
 
     adicionar_registros(dados, "Plano_Trabalho", [registro])
+    if padrao.get("Validacao_Status") == "Pendente validação":
+        campos_alterados = [
+            ROTULOS_CAMPOS_PLANO.get(c, c) for c, v in registro.items() if c in ROTULOS_CAMPOS_PLANO and _txt(v)
+        ]
+        _notificar_orientador_por_alteracao(
+            dados, mat, "Plano de Trabalho", campos_alterados, detalhe_anexo=nome_anexo
+        )
     st.session_state.pop(f"etapas_cron_{form_id}", None)
     st.session_state.pop(f"cron_consolidado_{form_id}", None)
     _resetar_form(f"pt_{key_prefix}", mat)
@@ -2079,15 +2070,11 @@ def _registrar_sugestao_sem_duplicar(
     registro: dict,
     mensagem: str,
     campos_chave: tuple[str, ...],
+    secao_notif: str,
+    campos_notif: list[str],
 ):
     form_key = _chave_form(prefixo_form, mat)
-    assinatura_envio = "|".join([
-        aba,
-        mat,
-        form_key,
-        *(_txt(registro.get(c)).lower() for c in campos_chave),
-    ])
-
+    assinatura_envio = "|".join([aba, mat, form_key, *(_txt(registro.get(c)).lower() for c in campos_chave)])
     chave_ultimo_hash = f"_ultimo_envio_hash_{aba}_{mat}"
     chave_ultimo_ts = f"_ultimo_envio_ts_{aba}_{mat}"
     agora = datetime.now().timestamp()
@@ -2105,13 +2092,16 @@ def _registrar_sugestao_sem_duplicar(
         if not sub.empty and campos_chave:
             alvo = tuple(_txt(registro.get(c)).lower() for c in campos_chave)
             for _, linha in sub.iloc[-10:].iterrows():
-                existente_tupla = tuple(_txt(linha.get(c)).lower() for c in campos_chave)
-                status_linha = _txt(linha.get("Validacao_Status"))
-                if existente_tupla == alvo and status_linha in STATUS_ATIVOS_VALIDACAO:
+                if tuple(_txt(linha.get(c)).lower() for c in campos_chave) == alvo and _txt(
+                    linha.get("Validacao_Status")
+                ) in STATUS_ATIVOS_VALIDACAO:
                     st.warning("Já existe um registro idêntico salvo para este orientando. Evitamos a duplicação.")
                     return
 
     registrar(dados, aba, registro, mensagem)
+    _notificar_orientador_por_alteracao(
+        dados, mat, secao_notif, campos_notif, detalhe_anexo=_txt(registro.get("Arquivo_Anexo"))
+    )
     st.session_state[chave_ultimo_hash] = assinatura_envio
     st.session_state[chave_ultimo_ts] = agora
     _resetar_form(prefixo_form, mat)
@@ -2131,10 +2121,26 @@ def _sug_orientacao(dados, mat, aluno):
         pontos = st.text_area("Pontos discutidos / Dúvidas para orientação")
         passos = st.text_area("Próximos passos propostos")
         prazo = st.text_input("Prazo estimado")
+        arquivo_up = st.file_uploader(
+            "Anexar documento / rascunho da dissertação ou tese (opcional)",
+            type=["pdf", "docx", "doc", "odt", "rtf", "txt"],
+        )
         if st.form_submit_button("Enviar Registro de Avanços"):
             if not avancos.strip():
                 st.error("Descreva os avanços realizados.")
             else:
+                nome_anexo = salvar_anexo_plano(arquivo_up, mat) if arquivo_up is not None else ""
+                campos = [
+                    rot
+                    for rot, val in (
+                        ("Avanços realizados", avancos),
+                        ("Pontos discutidos", pontos),
+                        ("Próximos passos", passos),
+                        ("Prazo", prazo),
+                        ("Documento anexado", nome_anexo),
+                    )
+                    if _txt(val)
+                ]
                 _registrar_sugestao_sem_duplicar(
                     dados,
                     "Orientacoes",
@@ -2147,10 +2153,13 @@ def _sug_orientacao(dados, mat, aluno):
                         "Orientacoes_Repassadas": pontos.strip(),
                         "Proximos_Passos": passos.strip(),
                         "Prazo": prazo.strip(),
+                        "Arquivo_Anexo": nome_anexo,
                         **PENDENTE,
                     },
                     "Registro enviado como 'Pendente validação'!",
-                    ("Data", "Pauta_Avancos", "Orientacoes_Repassadas", "Proximos_Passos"),
+                    ("Data", "Pauta_Avancos", "Orientacoes_Repassadas", "Proximos_Passos", "Arquivo_Anexo"),
+                    "Orientações e Avanços",
+                    campos,
                 )
 
 
@@ -2175,8 +2184,6 @@ def _sug_credito(dados, mat, aluno):
         qtd = st.number_input("Créditos*", min_value=0.5, step=0.5, value=4.0)
         semestre = st.text_input("Semestre (ex: 2026.2)")
         situacao = st.selectbox("Situação pretendida", ["Concluído", "Em curso"])
-        if not dados["Disciplinas_Ofertadas"].empty:
-            st.caption("Dica: confira os códigos e créditos do catálogo do programa com seu orientador.")
         if st.form_submit_button("Enviar Sugestão de Disciplina/Crédito"):
             if not nome.strip():
                 st.error("Informe o nome da disciplina ou atividade.")
@@ -2189,6 +2196,8 @@ def _sug_credito(dados, mat, aluno):
                     _registro_credito(mat, codigo.strip().upper(), tipo, nome.strip(), qtd, semestre, situacao, PENDENTE),
                     "Sugestão de crédito enviada como 'Pendente validação'!",
                     ("Codigo_Disciplina", "Tipo", "Atividade_Disciplina", "Semestre", "Situacao"),
+                    "Disciplinas e Créditos",
+                    ["Categoria", "Disciplina / Atividade", "Semestre", "Situação"],
                 )
 
 
@@ -2223,6 +2232,8 @@ def _sug_producao(dados, mat, aluno):
                     },
                     "Produção enviada como 'Pendente validação'!",
                     ("Categoria", "Tipo_Veiculo", "Titulo", "Revista_Evento", "Ano"),
+                    "Produção Científica e Técnica",
+                    ["Tipo", "Título", "Status", "DOI/Link"],
                 )
 
 
@@ -2249,6 +2260,8 @@ def _sug_atividade(dados, mat, aluno):
                     },
                     "Atividade enviada como 'Pendente validação'!",
                     ("Data", "Descricao_Atividade", "Horas_Creditos"),
+                    "Outras Atividades",
+                    ["Data / Período", "Descrição", "Carga Horária"],
                 )
 
 
@@ -2322,18 +2335,11 @@ def _renderizar_aba_bancas(dados: dict, mat: str, permitir_edicao: bool):
             st.markdown(f"**{etapa} — {data_b}{hora_b}**")
             st.markdown(f"**Local / Link:** {b['Local_Link'] or '—'} | **Situação:** `{resultado_atual}`")
             st.markdown(f"- **Presidente:** {b['Membro_1_Presidente'] or '—'}")
-            if titulares_preenchidos:
-                for i, tit in enumerate(titulares_preenchidos, start=2):
-                    st.markdown(f"- **Membro {i} ({tit['vinculo']}):** {tit['nome']}")
-            else:
-                st.markdown("- **Membros Titulares:** —")
-
-            if suplentes_preenchidos:
-                for i, sup in enumerate(suplentes_preenchidos, start=1):
-                    rotulo_sup = f"Suplente {i}" if len(suplentes_preenchidos) > 1 else "Suplente"
-                    st.markdown(f"- **{rotulo_sup} ({sup['vinculo']}):** {sup['nome']}")
-            else:
-                st.markdown("- **Suplente(s):** —")
+            for i, tit in enumerate(titulares_preenchidos, start=2):
+                st.markdown(f"- **Membro {i} ({tit['vinculo']}):** {tit['nome']}")
+            for i, sup in enumerate(suplentes_preenchidos, start=1):
+                rotulo_sup = f"Suplente {i}" if len(suplentes_preenchidos) > 1 else "Suplente"
+                st.markdown(f"- **{rotulo_sup} ({sup['vinculo']}):** {sup['nome']}")
 
             if permitir_edicao and idx_ban is not None:
                 c_sel, c_btn = st.columns([2, 1.3])
@@ -2435,21 +2441,11 @@ def exibir_painel_aluno(
     resumo = calcular_resumo_creditos(nivel, cred_aluno)
 
     st.subheader(f"Resumo de Créditos — {nivel}")
-    st.caption("Acompanhamento da carga horária integralizada e dos requisitos por categoria do curso.")
     g1, g2, g3, g4 = st.columns(4)
     g1.metric("Créditos Vencidos", f"{resumo['total_vencido']:g} cr.")
-    g2.metric(
-        "Faltam p/ Carga Mínima",
-        f"{resumo['total_falta']:g} cr.",
-        delta=f"Mínimo: {resumo['total_minimo']:g} cr.",
-        delta_color="off",
-    )
+    g2.metric("Faltam p/ Carga Mínima", f"{resumo['total_falta']:g} cr.", delta=f"Mínimo: {resumo['total_minimo']:g} cr.", delta_color="off")
     g3.metric("Créditos Em Curso", f"{resumo['total_em_curso']:g} cr.")
-    g4.metric(
-        "Extras p/ Fechar Total",
-        f"{resumo['faltam_adicionais_total']:g} cr.",
-        help="Créditos além dos mínimos de cada categoria necessários para atingir a carga mínima total do curso.",
-    )
+    g4.metric("Extras p/ Fechar Total", f"{resumo['faltam_adicionais_total']:g} cr.")
 
     st.markdown("#### Detalhamento por Categoria do Programa")
     for col, cat in zip(st.columns(4), CATEGORIAS_CREDITO):
@@ -2464,7 +2460,6 @@ def exibir_painel_aluno(
             )
 
     st.subheader("Consulta de Registros Acadêmicos")
-    st.caption("Histórico consolidado no sistema para acompanhamento do percurso acadêmico.")
     tabs = st.tabs([
         "📋 Plano de Trabalho",
         "🗣️ Orientações e Avanços",
@@ -2482,10 +2477,7 @@ def exibir_painel_aluno(
             oficiais = aprovados(df_pt)
             if not oficiais.empty:
                 media = float(pd.to_numeric(oficiais["Progresso_Pct"], errors="coerce").fillna(0).mean())
-                st.progress(
-                    min(max(media / 100.0, 0.0), 1.0),
-                    text=f"Progresso médio aprovado do plano: {media:.0f}%",
-                )
+                st.progress(min(max(media / 100.0, 0.0), 1.0), text=f"Progresso médio aprovado do plano: {media:.0f}%")
             for idx, item in df_pt.iterrows():
                 _renderizar_ficha_plano_estruturado(item, mat, f"aluno_{idx}")
 
@@ -2493,15 +2485,19 @@ def exibir_painel_aluno(
         df_ori = filtrar_matricula(dados["Orientacoes"], mat)
         if df_ori.empty:
             st.write("Nenhum registro de orientação lançado.")
-        for _, r in df_ori.iloc[::-1].iterrows():
-            with st.expander(
+        for idx, r in df_ori.iloc[::-1].iterrows():
+            origem = _txt(r.get("Origem_Registro"))
+            cab_ori = (
                 f"📅 {_txt(r['Data'])} — Prazo: {_txt(r['Prazo'])} "
-                f"[{_txt(r.get('Validacao_Status')) or 'Aprovado'}]",
-                expanded=True,
-            ):
+                f"[{_txt(r.get('Validacao_Status')) or 'Aprovado'}"
+                + (f" · {origem}" if origem else "")
+                + "]"
+            )
+            with st.expander(cab_ori, expanded=True):
                 st.markdown(f"**Avanços relatados:** {_txt(r['Pauta_Avancos'])}")
                 st.markdown(f"**Orientações repassadas:** {_txt(r['Orientacoes_Repassadas'])}")
                 st.markdown(f"**Próximos passos:** {_txt(r['Proximos_Passos'])}")
+                _renderizar_botao_anexo(r.get("Arquivo_Anexo"), f"dl_ori_{mat}_{idx}")
 
     with tabs[2]:
         _renderizar_aba_bancas(dados, mat, permitir_edicao=permitir_gestao_banca)
@@ -2543,12 +2539,7 @@ def _renderizar_resumo_operacional_orientador(dados: dict, alunos: pd.DataFrame)
     c4.metric("Bancas Previstas", f"{bancas_previstas}", delta="qualificação e defesa", delta_color="off")
 
 
-def selecionar_orientando(
-    lista_alunos: dict,
-    rotulo: str = "Orientando:",
-    vazio: str = "Cadastre um orientando primeiro.",
-    key=None,
-):
+def selecionar_orientando(lista_alunos: dict, rotulo: str = "Orientando:", vazio: str = "Cadastre um orientando primeiro.", key=None):
     if not lista_alunos:
         st.info(vazio)
         return None
@@ -2574,7 +2565,6 @@ def acao_inicio(dados, alunos, lista):
     )
     with st.container(key="painel_orientador"):
         st.subheader("🧭 Comandos de Gestão — Acesso Rápido")
-        st.caption("Selecione uma ação abaixo para abrir diretamente a tarefa desejada.")
         for i in range(0, len(COMANDOS_INICIAIS), 2):
             for col, cmd in zip(st.columns(2), COMANDOS_INICIAIS[i : i + 2]):
                 col.button(
@@ -2620,45 +2610,33 @@ ROTULOS_CAMPOS_VALIDACAO = {
     "Horas_Creditos": "Carga horária / Créditos equivalentes",
 }
 
-CAMPOS_OCULTOS_VALIDACAO = {
-    "ID",
-    "Matricula",
-    "Validacao_Status",
-    "Origem_Registro",
-    "Arquivo_Anexo",
-}
+CAMPOS_OCULTOS_VALIDACAO = {"ID", "Matricula", "Validacao_Status", "Origem_Registro", "Arquivo_Anexo"}
 
 
 def _resumo_sugestao_validacao(aba: str, r: pd.Series, acao_padrao: str) -> tuple[str, str]:
     if aba == "Plano_Trabalho":
         titulo = _txt(r.get("Titulo_Provisorio")) or "Sem título provisório"
         finalidade = _txt(r.get("Finalidade_Plano"))
-        acao = f"{acao_padrao} ({finalidade})" if finalidade else acao_padrao
-        return acao, titulo
-
+        return (f"{acao_padrao} ({finalidade})" if finalidade else acao_padrao), titulo
     if aba == "Orientacoes":
         data = _txt(r.get("Data")) or "Sem data"
         avancos = _txt(r.get("Pauta_Avancos"))
-        resumo = avancos[:140] + ("..." if len(avancos) > 140 else "")
-        return f"{acao_padrao} ({data})", resumo or "Registro de orientação"
-
+        anexo = " · 📎 anexo" if _txt(r.get("Arquivo_Anexo")) else ""
+        return f"{acao_padrao} ({data}){anexo}", (avancos[:140] + ("..." if len(avancos) > 140 else "")) or "Registro de orientação"
     if aba == "Creditos":
         nome = _txt(r.get("Atividade_Disciplina")) or "Disciplina/Atividade"
-        cred = _txt(r.get("Creditos"))
-        sem = _txt(r.get("Semestre"))
-        detalhe = " · ".join(p for p in (f"{cred} cr." if cred else "", sem, _txt(r.get("Situacao"))) if p)
+        detalhe = " · ".join(
+            p for p in (f"{_txt(r.get('Creditos'))} cr." if _txt(r.get("Creditos")) else "", _txt(r.get("Semestre")), _txt(r.get("Situacao"))) if p
+        )
         return acao_padrao, f"{nome}" + (f" ({detalhe})" if detalhe else "")
-
     if aba == "Producoes":
         tipo = _txt(r.get("Tipo_Veiculo")) or _txt(r.get("Categoria")) or "Produção"
         titulo = _txt(r.get("Titulo")) or "Sem título"
         ano = _txt(r.get("Ano"))
         return f"{acao_padrao} — {tipo}", f"{titulo}" + (f" ({ano})" if ano else "")
-
     desc = _txt(r.get("Descricao_Atividade")) or "Atividade acadêmica"
     data = _txt(r.get("Data"))
-    resumo = desc[:140] + ("..." if len(desc) > 140 else "")
-    return f"{acao_padrao}" + (f" ({data})" if data else ""), resumo
+    return f"{acao_padrao}" + (f" ({data})" if data else ""), (desc[:140] + ("..." if len(desc) > 140 else ""))
 
 
 def _renderizar_detalhes_sugestao(aba: str, r: pd.Series, mat: str, chave_base: str):
@@ -2678,30 +2656,15 @@ def _renderizar_detalhes_sugestao(aba: str, r: pd.Series, mat: str, chave_base: 
                     st.markdown(f"- {linha.strip()}")
         else:
             st.markdown(f"**{rotulo}:** {texto}")
-
-    arq = _txt(r.get("Arquivo_Anexo"))
-    caminho = os.path.join(PASTA_PLANOS, arq)
-    if arq and os.path.exists(caminho):
-        with open(caminho, "rb") as f_anexo:
-            st.download_button(
-                label=f"📎 Baixar arquivo anexado ({arq})",
-                data=f_anexo.read(),
-                file_name=arq,
-                key=f"dl_val_{mat}_{chave_base}_{arq}",
-            )
+    _renderizar_botao_anexo(r.get("Arquivo_Anexo"), f"dl_val_{mat}_{chave_base}")
 
 
 def _coletar_pendencias_agrupadas(dados: dict, alunos: pd.DataFrame) -> dict[str, dict]:
-    mapa_aluno = {}
-    if not alunos.empty:
-        for _, r_al in alunos.iterrows():
-            m = _txt(r_al.get("Matricula"))
-            if m:
-                mapa_aluno[m] = {
-                    "nome": _txt(r_al.get("Nome")) or f"Matrícula {m}",
-                    "nivel": _txt(r_al.get("Nivel")),
-                }
-
+    mapa_aluno = {
+        _txt(r_al.get("Matricula")): {"nome": _txt(r_al.get("Nome")) or f"Matrícula {_txt(r_al.get('Matricula'))}", "nivel": _txt(r_al.get("Nivel"))}
+        for _, r_al in alunos.iterrows()
+        if _txt(r_al.get("Matricula"))
+    }
     agrupado: dict[str, dict] = {}
     for aba, rotulo_aba, acao_padrao in ABAS_VALIDACAO:
         df = dados.get(aba, pd.DataFrame())
@@ -2711,13 +2674,7 @@ def _coletar_pendencias_agrupadas(dados: dict, alunos: pd.DataFrame) -> dict[str
         for idx, r in pend.iterrows():
             mat = _txt(r.get("Matricula")) or "sem_matricula"
             info_al = mapa_aluno.get(mat, {"nome": f"Orientando ({mat})", "nivel": ""})
-            if mat not in agrupado:
-                agrupado[mat] = {
-                    "matricula": mat,
-                    "nome": info_al["nome"],
-                    "nivel": info_al["nivel"],
-                    "itens": [],
-                }
+            agrupado.setdefault(mat, {"matricula": mat, "nome": info_al["nome"], "nivel": info_al["nivel"], "itens": []})
             acao_txt, resumo_txt = _resumo_sugestao_validacao(aba, r, acao_padrao)
             agrupado[mat]["itens"].append({
                 "aba": aba,
@@ -2733,23 +2690,17 @@ def _coletar_pendencias_agrupadas(dados: dict, alunos: pd.DataFrame) -> dict[str
 
 def acao_validar(dados, alunos, lista):
     st.subheader("✅ Central de Validação por Orientando")
-    st.caption(
-        "Cada caixa reúne as pendências de um orientando e abre cada solicitação em bloco expansível "
-        "para análise e decisão rápida."
-    )
-
     agrupado = _coletar_pendencias_agrupadas(dados, alunos)
     if not agrupado:
         st.info("Não há sugestões pendentes de validação no momento.")
         return
 
     nomes_disp = [f"{info['nome']} ({mat}) — {len(info['itens'])} pendência(s)" for mat, info in agrupado.items()]
-    mapa_rotulo_mat = {f"{info['nome']} ({mat}) — {len(info['itens'])} pendência(s)": mat for mat, info in agrupado.items()}
+    mapa_rotulo_mat = {rot: mat for mat, info in agrupado.items() for rot in [f"{info['nome']} ({mat}) — {len(info['itens'])} pendência(s)"]}
 
     f1, f2 = st.columns([2.2, 1.2])
     filtro_al = f1.selectbox("Filtrar por orientando", ["Todos os orientandos"] + nomes_disp, key="val_filtro_aluno")
     expandir_padrao = f2.checkbox("Expandir solicitações por padrão", value=False, key="val_exp_padrao")
-
     mats_exibir = list(agrupado.keys()) if filtro_al == "Todos os orientandos" else [mapa_rotulo_mat[filtro_al]]
 
     for mat in mats_exibir:
@@ -2766,66 +2717,56 @@ def acao_validar(dados, alunos, lista):
             c_info.markdown(
                 f"<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'>"
                 f"<span style='font-size:1.15rem;font-weight:700;color:var(--ink);'>{escape(bloco['nome'])}</span>"
-                f"<span class='stitch-meta-val-mono'>Mat. {escape(mat)}</span>"
-                f"{nivel_txt}"
-                f"<span class='badge-warning'>{len(itens)} pendente(s)</span>"
-                f"</div>"
+                f"<span class='stitch-meta-val-mono'>Mat. {escape(mat)}</span>{nivel_txt}"
+                f"<span class='badge-warning'>{len(itens)} pendente(s)</span></div>"
                 f"<div style='font-size:0.84rem;color:var(--muted);margin-top:4px;'>{escape(resumo_tipos)}</div>",
                 unsafe_allow_html=True,
             )
-            if c_all.button(
-                f"✅ Aprovar todas ({len(itens)})",
-                key=f"btn_ap_tudo_{mat}",
-                **FULL,
-            ):
+            if c_all.button(f"✅ Aprovar todas ({len(itens)})", key=f"btn_ap_tudo_{mat}", **FULL):
                 for it in itens:
                     dados[it["aba"]].at[it["idx"], "Validacao_Status"] = "Aprovado"
                 salvar_dados(dados)
+                _notificar_orientando_por_atualizacao(dados, mat, "Sugestões Aprovadas", f"{len(itens)} solicitação(ões) aprovada(s).")
                 st.success(f"Todas as {len(itens)} pendências de {bloco['nome']} foram aprovadas!")
                 st.rerun()
 
-            st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
-
             for it in itens:
-                aba = it["aba"]
-                idx = it["idx"]
-                r = it["row"]
-                reg_id = it["reg_id"]
+                aba, idx, r, reg_id = it["aba"], it["idx"], it["row"], it["reg_id"]
                 chave_item = f"{aba}_{idx}_{reg_id}_{mat}"
                 key_mod_aberta = f"abrir_mod_{chave_item}"
 
-                titulo_exp = f"{it['rotulo_aba']} · {it['acao_txt']} — {it['resumo_txt']} (#{reg_id})"
-                with st.expander(titulo_exp, expanded=expandir_padrao):
+                with st.expander(f"{it['rotulo_aba']} · {it['acao_txt']} — {it['resumo_txt']} (#{reg_id})", expanded=expandir_padrao):
                     _renderizar_detalhes_sugestao(aba, r, mat, chave_item)
                     st.divider()
-
                     c_ap, c_mod, c_rj = st.columns(3)
                     if c_ap.button("✅ Aprovar", key=f"btn_ap_{chave_item}", type="primary", **FULL):
                         dados[aba].at[idx, "Validacao_Status"] = "Aprovado"
                         salvar_dados(dados)
+                        _notificar_orientando_por_atualizacao(dados, mat, it["rotulo_aba"], f"Aprovado: {it['resumo_txt']}")
                         st.success("Sugestão aprovada!")
                         st.rerun()
-
                     if c_mod.button("✏️ Solicitar modificações", key=f"btn_mod_{chave_item}", **FULL):
                         st.session_state[key_mod_aberta] = not st.session_state.get(key_mod_aberta, False)
                         st.rerun()
-
                     if c_rj.button("❌ Rejeitar", key=f"btn_rj_{chave_item}", **FULL):
                         dados[aba].at[idx, "Validacao_Status"] = "Rejeitado"
                         salvar_dados(dados)
+                        _notificar_orientando_por_atualizacao(dados, mat, it["rotulo_aba"], f"Não aprovado: {it['resumo_txt']}")
                         st.warning("Sugestão rejeitada.")
                         st.rerun()
 
                     if st.session_state.get(key_mod_aberta, False):
                         with st.form(f"form_mod_{chave_item}"):
-                            recomendacao = st.text_area(
-                                "Recomendações para o orientando*",
-                                placeholder="Escreva aqui o que precisa ser ajustado ou complementado...",
+                            recomendacao = st.text_area("Recomendações para o orientando*")
+                            anexo_rev = st.file_uploader(
+                                "Anexar documento revisado (opcional)",
+                                type=["pdf", "docx", "doc", "odt", "rtf", "txt"],
                             )
                             if st.form_submit_button("Enviar recomendação e marcar como 'Modificações solicitadas'"):
                                 if not recomendacao.strip():
                                     st.error("Escreva suas recomendações antes de enviar.")
                                 else:
+                                    nome_rev = salvar_anexo_plano(anexo_rev, mat) if anexo_rev is not None else ""
                                     dados[aba].at[idx, "Validacao_Status"] = "Modificações solicitadas"
                                     if mat and mat != "sem_matricula":
                                         adicionar_registros(
@@ -2838,14 +2779,20 @@ def acao_validar(dados, alunos, lista):
                                                 "Orientacoes_Repassadas": recomendacao.strip(),
                                                 "Proximos_Passos": "Realizar as modificações recomendadas e reenviar para validação.",
                                                 "Prazo": "",
+                                                "Arquivo_Anexo": nome_rev,
                                                 **OFICIAL,
                                             }],
                                         )
                                     salvar_dados(dados)
-                                    st.session_state[key_mod_aberta] = False
-                                    st.info(
-                                        "Status atualizado para 'Modificações solicitadas' e recomendação registrada."
+                                    _notificar_orientando_por_atualizacao(
+                                        dados,
+                                        mat,
+                                        f"Modificações solicitadas ({it['rotulo_aba']})",
+                                        recomendacao.strip(),
+                                        arquivo_anexo=nome_rev,
                                     )
+                                    st.session_state[key_mod_aberta] = False
+                                    st.info("Status atualizado para 'Modificações solicitadas' e recomendação registrada.")
                                     st.rerun()
 
 
@@ -2916,28 +2863,14 @@ def acao_reunioes(dados, alunos, lista):
         st.markdown("#### 📣 Envio Coletivo / Em Lote")
         todos = st.checkbox("Enviar para todos os orientandos cadastrados", value=True, key="chk_todos_orientandos")
         rotulos_todos = list(lista.keys())
-        if todos:
-            selecionados = rotulos_todos
-            st.caption(f"**{len(selecionados)} orientando(s)** selecionado(s) automaticamente.")
-        else:
-            selecionados = st.multiselect(
-                "Escolha os orientandos destinatários:",
-                rotulos_todos,
-                default=rotulos_todos,
-                key="ms_orientandos_lote",
-            )
+        selecionados = rotulos_todos if todos else st.multiselect("Escolha os orientandos destinatários:", rotulos_todos, default=rotulos_todos, key="ms_orientandos_lote")
 
-        alunos_alvo = []
-        sem_email = []
+        alunos_alvo, sem_email = [], []
         for rot in selecionados:
             m = lista[rot]
             row_al = filtrar_matricula(alunos, m).iloc[0]
             em = _txt(row_al.get("Email"))
-            if em:
-                alunos_alvo.append((m, _txt(row_al["Nome"]), em))
-            else:
-                sem_email.append(_txt(row_al["Nome"]))
-
+            (alunos_alvo if em else sem_email).append((m, _txt(row_al["Nome"]), em) if em else _txt(row_al["Nome"]))
         if sem_email:
             st.warning(f"Orientandos sem e-mail cadastrado (serão ignorados no envio): {', '.join(sem_email)}")
 
@@ -2946,32 +2879,17 @@ def acao_reunioes(dados, alunos, lista):
             data_reun = c1.date_input("Data da Reunião / Prazo*", date.today())
             hora = c2.text_input("Horário*", value="14:00")
             local = c3.text_input("Local / Link da Sala*", value="Google Meet / Sala CIN")
-
             m1, m2 = st.columns(2)
             modo_disparo = m1.selectbox(
                 "Modo de envio:",
-                [
-                    "Individual personalizado (um e-mail por orientando — usa {nome})",
-                    "Cópia oculta (Bcc único — não expõe os e-mails entre os alunos)",
-                ],
+                ["Individual personalizado (um e-mail por orientando — usa {nome})", "Cópia oculta (Bcc único)"],
             )
             email_cc = m2.text_input("Seu E-mail (Cópia / Remetente principal)", value=EMAIL_ORIENTADOR_PADRAO)
-
-            assunto_lote = st.text_input(
-                "Assunto do E-mail*",
-                value="Aviso / Reunião Coletiva de Orientação",
-            )
+            assunto_lote = st.text_input("Assunto do E-mail*", value="Aviso / Reunião Coletiva de Orientação")
             pauta_lote = st.text_area(
                 "Mensagem / Pauta* (use {nome} para personalizar no modo individual)",
-                value=(
-                    "Olá, {nome},\n\n"
-                    "Compartilho o agendamento / comunicado da orientação:\n"
-                    "- Data: {data}\n"
-                    "- Horário: {hora}\n"
-                    "- Local / Link: {local}\n\n"
-                    "Pauta / Detalhes:\n"
-                ),
-                height=170,
+                value="Olá, {nome},\n\nCompartilho o agendamento / comunicado:\n- Data: {data}\n- Horário: {hora}\n- Local / Link: {local}\n",
+                height=160,
             )
             salvar_historico = st.checkbox("Registrar também no histórico de reuniões", value=True)
             enviar_lote_agora = st.checkbox("Disparar e-mails agora via SMTP", value=True)
@@ -2983,55 +2901,29 @@ def acao_reunioes(dados, alunos, lista):
                     st.error("Preencha o Assunto e a Mensagem / Pauta.")
                 else:
                     data_str = data_reun.strftime("%d/%m/%Y")
-                    texto_base = (
-                        pauta_lote.strip()
-                        .replace("{data}", data_str)
-                        .replace("{hora}", hora.strip())
-                        .replace("{local}", local.strip())
-                    )
+                    texto_base = pauta_lote.strip().replace("{data}", data_str).replace("{hora}", hora.strip()).replace("{local}", local.strip())
                     assunto_final = f"{assunto_lote.strip()} ({data_str} às {hora.strip()})"
                     status_envio = "Não enviado"
-
                     if enviar_lote_agora:
                         if modo_disparo.startswith("Individual"):
-                            enviados, erros = enviar_lote_personalizado_smtp(
-                                [(nome, em) for _, nome, em in alunos_alvo],
-                                assunto_final,
-                                texto_base,
-                                email_cc=email_cc,
-                            )
+                            enviados, erros = enviar_lote_personalizado_smtp([(nome, em) for _, nome, em in alunos_alvo], assunto_final, texto_base, email_cc=email_cc)
                             if enviados:
-                                st.success(f"{enviados} e-mail(s) personalizado(s) enviado(s) com sucesso!")
+                                st.success(f"{enviados} e-mail(s) enviado(s)!")
                             if erros:
-                                st.warning("Ocorrências no envio: " + "; ".join(erros))
-                            status_envio = (
-                                f"Enviado em lote ({enviados}/{len(alunos_alvo)})"
-                                if enviados
-                                else "Pendente envio manual"
-                            )
+                                st.warning("Ocorrências: " + "; ".join(erros))
+                            status_envio = f"Enviado em lote ({enviados}/{len(alunos_alvo)})" if enviados else "Pendente envio manual"
                         else:
-                            emails_bcc = [em for _, _, em in alunos_alvo]
-                            corpo_bcc = texto_base.replace("{nome}", "Orientandos(as)")
-                            ok, msg = enviar_email_smtp(
-                                [email_cc] if email_cc.strip() else [],
-                                assunto_final,
-                                corpo_bcc,
-                                bcc=emails_bcc,
-                            )
+                            ok, msg = enviar_email_smtp([email_cc] if email_cc.strip() else [], assunto_final, texto_base.replace("{nome}", "Orientandos(as)"), bcc=[em for _, _, em in alunos_alvo])
                             (st.success if ok else st.warning)(msg)
-                            status_envio = f"Enviado Bcc ({len(emails_bcc)})" if ok else "Pendente envio manual"
-
+                            status_envio = f"Enviado Bcc ({len(alunos_alvo)})" if ok else "Pendente envio manual"
                     if salvar_historico:
-                        mats_str = ", ".join(m for m, _, _ in alunos_alvo)
-                        nomes_str = f"Coletivo ({len(alunos_alvo)}): " + ", ".join(n for _, n, _ in alunos_alvo)
-                        emails_str = "; ".join(em for _, _, em in alunos_alvo)
                         adicionar_registros(
                             dados,
                             "Reunioes",
                             [{
-                                "Matricula": mats_str,
-                                "Nome_Orientando": nomes_str,
-                                "Email_Orientando": emails_str,
+                                "Matricula": ", ".join(m for m, _, _ in alunos_alvo),
+                                "Nome_Orientando": f"Coletivo ({len(alunos_alvo)}): " + ", ".join(n for _, n, _ in alunos_alvo),
+                                "Email_Orientando": "; ".join(em for _, _, em in alunos_alvo),
                                 "Email_Orientador": email_cc.strip(),
                                 "Data_Reuniao": data_str,
                                 "Hora": hora.strip(),
@@ -3040,12 +2932,9 @@ def acao_reunioes(dados, alunos, lista):
                                 "Email_Enviado": status_envio,
                             }],
                         )
-                        st.info("Registro salvo no histórico de reuniões.")
 
     st.markdown("### Reuniões Cadastradas, Calendário (.ics) e E-mail")
     df_reun = dados["Reunioes"]
-    if df_reun.empty:
-        st.info("Nenhuma reunião agendada ainda.")
     for idx, rn in df_reun.iloc[::-1].iterrows():
         dt_str = _txt(rn.get("Data_Reuniao"))
         dt_obj = _parsear_data_generica(dt_str) or date.today()
@@ -3054,63 +2943,28 @@ def acao_reunioes(dados, alunos, lista):
         dest_r, cc_r = _txt(rn.get("Email_Orientando")), _txt(rn.get("Email_Orientador"))
         nome_r = _txt(rn.get("Nome_Orientando"))
         eh_lote = ";" in dest_r or nome_r.startswith("Coletivo (")
-
         with st.expander(f"📅 {dt_str} às {hora_r} — {nome_r} ({_txt(rn.get('Email_Enviado'))})", expanded=True):
-            st.markdown(f"**Local / Link:** {local_r}")
-            st.markdown(f"**Pauta:** {pauta_r}")
-            st.markdown(f"**E-mails:** `{dest_r}`" + (f" | CC: `{cc_r}`" if cc_r else ""))
-
+            st.markdown(f"**Local / Link:** {local_r} | **Pauta:** {pauta_r}")
             assunto = f"Reunião de Orientação ({dt_str} às {hora_r})"
-            saudacao = "Olá a todos," if eh_lote else f"Olá {nome_r},"
-            corpo_mailto = (
-                f"{saudacao}\n\nReunião agendada para {dt_str} às {hora_r}.\n"
-                f"Local/Link: {local_r}\nPauta: {pauta_r}\n"
-            )
-
+            corpo_mailto = f"{'Olá a todos,' if eh_lote else f'Olá {nome_r},'}\n\nReunião em {dt_str} às {hora_r}.\nLocal/Link: {local_r}\nPauta: {pauta_r}\n"
             if eh_lote:
                 lista_bcc = [e.strip() for e in dest_r.split(";") if e.strip()]
-                to_mailto = quote(cc_r) if cc_r else ""
-                mailto = (
-                    f"mailto:{to_mailto}?bcc={quote(','.join(lista_bcc))}"
-                    f"&subject={quote(assunto)}&body={quote(corpo_mailto)}"
-                )
+                mailto = f"mailto:{quote(cc_r) if cc_r else ''}?bcc={quote(','.join(lista_bcc))}&subject={quote(assunto)}&body={quote(corpo_mailto)}"
             else:
-                mailto = (
-                    f"mailto:{quote(dest_r)}?subject={quote(assunto)}&body={quote(corpo_mailto)}"
-                    + (f"&cc={quote(cc_r)}" if cc_r else "")
-                )
-
+                mailto = f"mailto:{quote(dest_r)}?subject={quote(assunto)}&body={quote(corpo_mailto)}" + (f"&cc={quote(cc_r)}" if cc_r else "")
             ics = gerar_ics_reuniao(f"Reunião - {nome_r or 'Orientando'}", dt_obj, hora_r, local_r, pauta_r)
-
             b1, b2, b3 = st.columns(3)
-            b1.download_button(
-                "📆 Baixar Evento (.ics)",
-                data=ics.encode("utf-8"),
-                mime="text/calendar",
-                file_name=f"reuniao_{idx}.ics",
-                key=f"ics_{idx}",
-            )
+            b1.download_button("📆 Baixar Evento (.ics)", data=ics.encode("utf-8"), mime="text/calendar", file_name=f"reuniao_{idx}.ics", key=f"ics_{idx}")
             b2.markdown(f'<a href="{mailto}" target="_blank">✉️ Abrir E-mail Pronto</a>', unsafe_allow_html=True)
-            rotulo_reenvio = "📤 Reenviar Bcc Agora (SMTP)" if eh_lote else "📤 Enviar E-mail Agora (SMTP)"
-            if b3.button(rotulo_reenvio, key=f"send_smtp_{idx}"):
-                if eh_lote:
-                    lista_bcc = [e.strip() for e in dest_r.split(";") if e.strip()]
-                    ok, msg = enviar_email_smtp(
-                        [cc_r] if cc_r else [],
-                        assunto,
-                        f"Olá a todos,\n\nData: {dt_str}\nHora: {hora_r}\nLocal/Link: {local_r}\nPauta: {pauta_r}",
-                        bcc=lista_bcc,
-                    )
-                    novo_status = f"Enviado Bcc ({len(lista_bcc)})"
-                else:
-                    ok, msg = enviar_email_smtp(
-                        [dest_r, cc_r],
-                        assunto,
-                        f"Olá {nome_r},\n\nData: {dt_str}\nHora: {hora_r}\nLocal/Link: {local_r}\nPauta: {pauta_r}",
-                    )
-                    novo_status = "Enviado (SMTP)"
+            if b3.button("📤 Reenviar Bcc Agora (SMTP)" if eh_lote else "📤 Enviar E-mail Agora (SMTP)", key=f"send_smtp_{idx}"):
+                ok, msg = enviar_email_smtp(
+                    [cc_r] if eh_lote and cc_r else ([] if eh_lote else [dest_r, cc_r]),
+                    assunto,
+                    corpo_mailto,
+                    bcc=[e.strip() for e in dest_r.split(";") if e.strip()] if eh_lote else None,
+                )
                 if ok:
-                    dados["Reunioes"].at[idx, "Email_Enviado"] = novo_status
+                    dados["Reunioes"].at[idx, "Email_Enviado"] = "Enviado (SMTP)"
                     salvar_dados(dados)
                     st.success(msg)
                     st.rerun()
@@ -3122,32 +2976,19 @@ def acao_ficha(dados, alunos, lista):
     st.subheader("🔎 Consultar Situação Completa do Orientando")
     mat = selecionar_orientando(lista, "Selecione o orientando:", "Nenhum orientando cadastrado ainda.")
     if mat is not None:
-        exibir_painel_aluno(
-            mat,
-            dados,
-            permitir_sugestao=False,
-            permitir_gestao_banca=True,
-            exibir_cabecalho_proprio=False,
-        )
+        exibir_painel_aluno(mat, dados, permitir_sugestao=False, permitir_gestao_banca=True, exibir_cabecalho_proprio=False)
 
 
 def acao_cadastro(dados, alunos, lista):
     st.subheader("Cadastro Inicial do Orientando")
-    st.caption(
-        "Apenas Matrícula, Nome, E-mail, Nível e Ano de Entrada são obrigatórios. "
-        "Ingresso sempre em março e conclusão padrão em fevereiro (2 anos Mestrado / 4 anos Doutorado)."
-    )
     with st.form(_chave_form("form_aluno", "novo")):
         c1, c2, c3 = st.columns(3)
         mat, nome, email = c1.text_input("Matrícula*"), c2.text_input("Nome Completo*"), c3.text_input("E-mail*")
         c4, c5, c6 = st.columns(3)
         nivel = c4.selectbox("Nível*", ["Mestrado", "Doutorado"])
-        ano = c5.number_input(
-            "Ano de Entrada (Março)*", min_value=2015, max_value=2040, value=datetime.today().year, step=1
-        )
+        ano = c5.number_input("Ano de Entrada (Março)*", min_value=2015, max_value=2040, value=datetime.today().year, step=1)
         status = c6.selectbox("Status", ["Em andamento", "Qualificado", "Defendido", "Prorrogado", "Trancado"])
         projeto = st.text_area("Título / Tema do Projeto (opcional)")
-
         if st.form_submit_button("Salvar Orientando"):
             if not (mat.strip() and nome.strip() and email.strip()):
                 st.error("Preencha Matrícula, Nome Completo e E-mail.")
@@ -3155,21 +2996,7 @@ def acao_cadastro(dados, alunos, lista):
                 st.error("Já existe um orientando cadastrado com essa matrícula.")
             else:
                 previsao, _ = calcular_previsao_conclusao(int(ano), nivel, 0)
-                adicionar_registros(
-                    dados,
-                    "Orientandos",
-                    [{
-                        "Matricula": mat.strip(),
-                        "Nome": nome.strip(),
-                        "Email": email.strip(),
-                        "Nivel": nivel,
-                        "Ano_Entrada": int(ano),
-                        "Meses_Prorrogacao": 0,
-                        "Previsao_Conclusao": previsao,
-                        "Projeto": projeto.strip(),
-                        "Status": status,
-                    }],
-                )
+                adicionar_registros(dados, "Orientandos", [{"Matricula": mat.strip(), "Nome": nome.strip(), "Email": email.strip(), "Nivel": nivel, "Ano_Entrada": int(ano), "Meses_Prorrogacao": 0, "Previsao_Conclusao": previsao, "Projeto": projeto.strip(), "Status": status}])
                 _resetar_form("form_aluno", "novo")
                 st.success(f"Orientando cadastrado! Previsão inicial de conclusão: {previsao}.")
 
@@ -3185,25 +3012,15 @@ def acao_prorrogacao(dados, alunos, lista):
     prorrog = _inteiro(atual.get("Meses_Prorrogacao"))
     maximo = limite_prorrogacao(nivel)
     previsao_regular, _ = calcular_previsao_conclusao(ano, nivel, 0)
-
-    st.info(
-        f"**Nível:** {nivel} | **Entrada:** 03/{ano} | **Prazo regular (sem prorrogação):** {previsao_regular} | "
-        f"**Limite máximo de prorrogação:** {maximo} meses"
-    )
+    st.info(f"**Nível:** {nivel} | **Entrada:** 03/{ano} | **Prazo regular:** {previsao_regular} | **Máximo:** {maximo} meses")
     with st.form(_chave_form("form_prorrog", mat)):
-        meses = st.number_input(
-            f"Total de meses de prorrogação solicitados/concedidos (0 a {maximo})",
-            min_value=0,
-            max_value=maximo,
-            value=min(prorrog, maximo),
-            step=1,
-        )
+        meses = st.number_input("Meses de prorrogação", min_value=0, max_value=maximo, value=min(prorrog, maximo), step=1)
         if st.form_submit_button("Atualizar Previsão de Conclusão"):
             nova, ok = calcular_previsao_conclusao(ano, nivel, int(meses))
             dados["Orientandos"].at[idx, "Meses_Prorrogacao"] = ok
             dados["Orientandos"].at[idx, "Previsao_Conclusao"] = nova
             salvar_dados(dados)
-            st.success(f"Prorrogação salva ({ok} meses). Nova previsão de conclusão: {nova}.")
+            st.success(f"Prorrogação salva ({ok} meses). Nova previsão: {nova}.")
 
 
 def acao_catalogo(dados, alunos, lista):
@@ -3217,20 +3034,9 @@ def acao_catalogo(dados, alunos, lista):
             if not (codigo.strip() and nome.strip()):
                 st.error("Informe Código e Nome da Disciplina.")
             else:
-                adicionar_registros(
-                    dados,
-                    "Disciplinas_Ofertadas",
-                    [{
-                        "Codigo": codigo.strip().upper(),
-                        "Nome_Disciplina": nome.strip(),
-                        "Tipo": tipo,
-                        "Creditos": float(creditos),
-                    }],
-                )
+                adicionar_registros(dados, "Disciplinas_Ofertadas", [{"Codigo": codigo.strip().upper(), "Nome_Disciplina": nome.strip(), "Tipo": tipo, "Creditos": float(creditos)}])
                 _resetar_form("form_disc_cat", "cat")
                 st.success("Disciplina adicionada ao catálogo!")
-
-    st.markdown("### Disciplinas Cadastradas")
     editado = st.data_editor(dados["Disciplinas_Ofertadas"], num_rows="dynamic", key="editor_catalogo_disc", **FULL)
     if st.button("Salvar Alterações do Catálogo"):
         dados["Disciplinas_Ofertadas"] = _normalizar_tipos(editado)
@@ -3242,63 +3048,26 @@ def acao_creditos(dados, alunos, lista):
     mat = selecionar_orientando(lista)
     if mat is None:
         return
-    aluno = filtrar_matricula(alunos, mat).iloc[0]
-    regras = obter_regras_nivel(aluno["Nivel"])
-    st.caption(
-        f"Regras do **{aluno['Nivel']}** (mínimo {regras['total_minimo']:g} créditos): "
-        f"Obrigatórias ≥ {regras['Obrigatórias']:g} | Eletivas / Validação ≥ {regras['Eletivas / Validação']:g} | "
-        f"Atividades Complementares ≥ {regras['Atividades Complementares']:g} | "
-        f"Trabalho de Conclusão = {regras['Trabalho de Conclusão']:g}."
-    )
-
     catalogo = dados["Disciplinas_Ofertadas"]
-    origem = st.radio(
-        "Origem do lançamento:",
-        [
-            "Disciplina do Catálogo",
-            "Créditos / Validação / Atividade Complementar / Trabalho de Conclusão",
-        ],
-        horizontal=True,
-        key=f"radio_origem_cred_{mat}",
-    )
-
+    origem = st.radio("Origem do lançamento:", ["Disciplina do Catálogo", "Créditos / Validação / Atividade Complementar / Trabalho de Conclusão"], horizontal=True, key=f"radio_origem_cred_{mat}")
     if origem == "Disciplina do Catálogo":
         if catalogo.empty:
-            st.warning(
-                "Nenhuma disciplina cadastrada no catálogo ainda. "
-                "Cadastre em 'Catálogo de Disciplinas' ou use a segunda opção."
-            )
+            st.warning("Nenhuma disciplina cadastrada no catálogo ainda.")
             return
-        opcoes = {
-            f"[{r['Codigo']}] {r['Nome_Disciplina']} ({r['Tipo']} — {r['Creditos']} cr.)": idx
-            for idx, r in catalogo.iterrows()
-        }
+        opcoes = {f"[{r['Codigo']}] {r['Nome_Disciplina']} ({r['Tipo']} — {r['Creditos']} cr.)": idx for idx, r in catalogo.iterrows()}
         disc = catalogo.loc[opcoes[st.selectbox("Selecione a disciplina:", list(opcoes), key=f"sel_disc_{mat}")]]
         tipo = normalizar_tipo_credito(disc["Tipo"])
         with st.form(_chave_form("form_cred_cat", mat)):
-            st.write(
-                f"**Código:** `{disc['Codigo']}` | **Categoria:** `{tipo}` | "
-                f"**Créditos da disciplina:** `{disc['Creditos']}`"
-            )
             semestre = st.text_input("Semestre (ex: 2026.1)")
             situacao = st.selectbox("Situação", ["Em curso", "Concluído"])
             if st.form_submit_button("Registrar Disciplina para o Orientando"):
-                registrar(
-                    dados,
-                    "Creditos",
-                    _registro_credito(
-                        mat, disc["Codigo"], tipo, disc["Nome_Disciplina"], disc["Creditos"], semestre, situacao, OFICIAL
-                    ),
-                    "Disciplina lançada na ficha do orientando!",
-                )
+                registrar(dados, "Creditos", _registro_credito(mat, disc["Codigo"], tipo, disc["Nome_Disciplina"], disc["Creditos"], semestre, situacao, OFICIAL), "Disciplina lançada!")
                 _resetar_form("form_cred_cat", mat)
     else:
         with st.form(_chave_form("form_cred_avulso", mat)):
             tipo = st.selectbox("Categoria do Crédito", CATEGORIAS_CREDITO)
             codigo = st.text_input("Código (opcional)")
-            descricao = st.text_input(
-                "Descrição (Disciplina, Validação, Atividade Complementar ou Trabalho de Conclusão)*"
-            )
+            descricao = st.text_input("Descrição*")
             qtd = st.number_input("Quantidade de Créditos*", min_value=0.5, step=0.5, value=2.0)
             semestre = st.text_input("Semestre (ex: 2026.1)")
             situacao = st.selectbox("Situação", ["Concluído", "Em curso"])
@@ -3306,14 +3075,7 @@ def acao_creditos(dados, alunos, lista):
                 if not descricao.strip():
                     st.error("Informe a descrição do lançamento.")
                 else:
-                    registrar(
-                        dados,
-                        "Creditos",
-                        _registro_credito(
-                            mat, codigo.strip().upper(), tipo, descricao.strip(), qtd, semestre, situacao, OFICIAL
-                        ),
-                        "Crédito registrado!",
-                    )
+                    registrar(dados, "Creditos", _registro_credito(mat, codigo.strip().upper(), tipo, descricao.strip(), qtd, semestre, situacao, OFICIAL), "Crédito registrado!")
                     _resetar_form("form_cred_avulso", mat)
 
 
@@ -3322,30 +3084,18 @@ def acao_plano(dados, alunos, lista):
     if mat is None:
         return
     aluno = filtrar_matricula(alunos, mat).iloc[0]
-
     renderizar_downloads_modelos(f"admin_{mat}")
     bloco_importacao_plano_arquivo(dados, mat, OFICIAL, f"admin_{mat}")
     st.divider()
-    st.subheader("Novo Plano de Trabalho Estruturado")
     _formulario_plano_estruturado(dados, mat, aluno, OFICIAL, "Salvar Plano de Trabalho Estruturado", "admin")
-
     st.subheader("Planos Registrados e Acompanhamento")
     df_pt = filtrar_matricula(dados["Plano_Trabalho"], mat)
-    if df_pt.empty:
-        st.info("Ainda não há planos de trabalho registrados para este orientando.")
     for idx, item in df_pt.iterrows():
         pct_atual, status_atual = normalizar_progresso_pct(item.get("Progresso_Pct")), _txt(item["Status"])
         col_a, col_b, col_c = st.columns([3, 1.5, 1.5])
         col_a.markdown(f"**{_txt(item.get('Titulo_Provisorio')) or 'Plano de Trabalho'}** — *{status_atual}*")
-        novo_pct = col_b.number_input(
-            "%", min_value=0, max_value=100, value=pct_atual, step=5, key=f"pct_pt_{mat}_{item['ID']}_{idx}"
-        )
-        novo_status = col_c.selectbox(
-            "Status",
-            STATUS_PLANO_VALIDOS,
-            key=f"st_pt_{mat}_{item['ID']}_{idx}",
-            index=STATUS_PLANO_VALIDOS.index(status_atual) if status_atual in STATUS_PLANO_VALIDOS else 0,
-        )
+        novo_pct = col_b.number_input("%", min_value=0, max_value=100, value=pct_atual, step=5, key=f"pct_pt_{mat}_{item['ID']}_{idx}")
+        novo_status = col_c.selectbox("Status", STATUS_PLANO_VALIDOS, key=f"st_pt_{mat}_{item['ID']}_{idx}", index=STATUS_PLANO_VALIDOS.index(status_atual) if status_atual in STATUS_PLANO_VALIDOS else 0)
         if novo_pct != pct_atual or novo_status != status_atual:
             dados["Plano_Trabalho"].at[idx, "Progresso_Pct"] = int(novo_pct)
             dados["Plano_Trabalho"].at[idx, "Status"] = novo_status
@@ -3365,21 +3115,29 @@ def acao_orientacao(dados, alunos, lista):
         repasse = st.text_area("Orientações e feedbacks repassados")
         passos = st.text_area("Próximos passos / Entregas combinadas")
         prazo = st.text_input("Prazo para próxima entrega (ex: 20/12/2026)")
+        arquivo_up = st.file_uploader(
+            "Anexar documento da tese/dissertação revisado (opcional)",
+            type=["pdf", "docx", "doc", "odt", "rtf", "txt"],
+        )
+        notificar_aluno = st.checkbox("Notificar o orientando por e-mail ao salvar", value=True)
         if st.form_submit_button("Salvar Registro"):
-            registrar(
-                dados,
-                "Orientacoes",
-                {
-                    "Matricula": mat,
-                    "Data": data,
-                    "Pauta_Avancos": avancos,
-                    "Orientacoes_Repassadas": repasse,
-                    "Proximos_Passos": passos,
-                    "Prazo": prazo,
-                    **OFICIAL,
-                },
-                "Orientação registrada!",
-            )
+            nome_anexo = salvar_anexo_plano(arquivo_up, mat) if arquivo_up is not None else ""
+            registro = {
+                "Matricula": mat,
+                "Data": data,
+                "Pauta_Avancos": avancos.strip(),
+                "Orientacoes_Repassadas": repasse.strip(),
+                "Proximos_Passos": passos.strip(),
+                "Prazo": prazo.strip(),
+                "Arquivo_Anexo": nome_anexo,
+                **OFICIAL,
+            }
+            registrar(dados, "Orientacoes", registro, "Orientação registrada!")
+            if notificar_aluno:
+                resumo_email = repasse.strip() or avancos.strip() or passos.strip() or "Nova orientação registrada."
+                _notificar_orientando_por_atualizacao(
+                    dados, mat, f"Orientação e Avanços ({data})", resumo_email, prazo=prazo.strip(), arquivo_anexo=nome_anexo
+                )
             _resetar_form("form_ori", mat)
 
 
@@ -3389,29 +3147,14 @@ def acao_producao(dados, alunos, lista):
         return
     with st.form(_chave_form("form_prod", mat)):
         categoria = st.selectbox("Categoria", ["Científica", "Técnica"])
-        tipo = st.text_input("Tipo (Artigo, Trabalho em Evento, Capítulo, Software, Relatório Técnico...)")
+        tipo = st.text_input("Tipo (Artigo, Trabalho em Evento, Capítulo, Software...)")
         titulo = st.text_input("Título da Produção")
         veiculo = st.text_input("Periódico / Evento / Instituição")
         status = st.selectbox("Status", ["Em elaboração", "Submetido", "Aceito", "Publicado"])
         ano = st.number_input("Ano", min_value=2020, max_value=2035, value=2026)
         doi = st.text_input("DOI ou Link")
         if st.form_submit_button("Salvar Produção"):
-            registrar(
-                dados,
-                "Producoes",
-                {
-                    "Matricula": mat,
-                    "Categoria": categoria,
-                    "Tipo_Veiculo": tipo,
-                    "Titulo": titulo,
-                    "Revista_Evento": veiculo,
-                    "Status": status,
-                    "Ano": ano,
-                    "Link_DOI": doi,
-                    **OFICIAL,
-                },
-                "Produção salva!",
-            )
+            registrar(dados, "Producoes", {"Matricula": mat, "Categoria": categoria, "Tipo_Veiculo": tipo, "Titulo": titulo, "Revista_Evento": veiculo, "Status": status, "Ano": ano, "Link_DOI": doi, **OFICIAL}, "Produção salva!")
             _resetar_form("form_prod", mat)
 
 
@@ -3420,33 +3163,20 @@ def acao_banca(dados, alunos, lista):
     mat = selecionar_orientando(lista)
     if mat is None:
         return
-
     df_ban_aluno = filtrar_matricula(dados["Bancas"], mat)
-    st.markdown("#### Situação Atual das Bancas do Orientando")
     _renderizar_aba_bancas(dados, mat, permitir_edicao=True)
     st.divider()
-
-    etapa = st.radio(
-        "Selecione o cenário da banca para cadastrar ou editar:",
-        ETAPAS_BANCA,
-        horizontal=True,
-        key=f"radio_etapa_banca_{mat}",
-    )
+    etapa = st.radio("Etapa da banca:", ETAPAS_BANCA, horizontal=True, key=f"radio_etapa_banca_{mat}")
     _, existente = obter_banca_etapa(df_ban_aluno, etapa)
     b_atual = existente.map(_txt) if existente is not None else pd.Series(dtype=str)
     res_atual = b_atual.get("Resultado", "")
     idx_res = RESULTADOS_BANCA.index(res_atual) if res_atual in RESULTADOS_BANCA else 0
-
     data_inicial = _parsear_data_banca(b_atual.get("Data", ""))
     hora_inicial = _parsear_hora_banca(b_atual.get("Hora", ""))
-
     titulares_iniciais, suplentes_iniciais = _extrair_lista_membros_banca(existente)
-    key_tit = f"banca_titulares_{mat}_{etapa}"
-    key_sup = f"banca_suplentes_{mat}_{etapa}"
+    key_tit, key_sup = f"banca_titulares_{mat}_{etapa}", f"banca_suplentes_{mat}_{etapa}"
     titulares_lista = st.session_state.setdefault(key_tit, titulares_iniciais)
     suplentes_lista = st.session_state.setdefault(key_sup, suplentes_iniciais)
-
-    st.caption(f"Editando **{etapa}** deste orientando. Salvar atualiza o registro desta etapa sem duplicar entradas.")
 
     with st.form(f"form_banca_{mat}_{etapa}"):
         c1, c2, c3 = st.columns([1.2, 1.1, 2.2])
@@ -3454,69 +3184,37 @@ def acao_banca(dados, alunos, lista):
         hora_escolhida = c2.time_input("Hora da Banca", value=hora_inicial, step=timedelta(minutes=15))
         local = c3.text_input("Local ou Link da Sala Virtual", value=b_atual.get("Local_Link", ""))
         m1 = st.text_input("Presidente da Banca", value=b_atual.get("Membro_1_Presidente", ""))
-
-        st.markdown("##### 👥 Membros Titulares da Banca")
         for i, item in enumerate(titulares_lista):
             col_nome, col_vinc = st.columns([3, 1.3])
-            nome_t = col_nome.text_input(
-                f"Membro Titular {i + 2} (Nome e Instituição)",
-                value=item.get("nome", ""),
-                key=f"banca_tit_nome_{mat}_{etapa}_{i}",
-            )
-            vinc_atual = item.get("vinculo") if item.get("vinculo") in VINCULOS_BANCA else VINCULOS_BANCA[0]
-            vinc_t = col_vinc.selectbox(
-                "Vínculo",
-                VINCULOS_BANCA,
-                index=VINCULOS_BANCA.index(vinc_atual),
-                key=f"banca_tit_vinc_{mat}_{etapa}_{i}",
-            )
-            titulares_lista[i] = {"nome": nome_t, "vinculo": vinc_t}
-
-        st.markdown("##### 🔄 Membros Suplentes")
+            titulares_lista[i] = {
+                "nome": col_nome.text_input(f"Membro Titular {i + 2}", value=item.get("nome", ""), key=f"banca_tit_nome_{mat}_{etapa}_{i}"),
+                "vinculo": col_vinc.selectbox("Vínculo", VINCULOS_BANCA, index=VINCULOS_BANCA.index(item.get("vinculo")) if item.get("vinculo") in VINCULOS_BANCA else 0, key=f"banca_tit_vinc_{mat}_{etapa}_{i}"),
+            }
         for i, item in enumerate(suplentes_lista):
             col_nome, col_vinc = st.columns([3, 1.3])
-            nome_s = col_nome.text_input(
-                f"Suplente {i + 1} (Nome e Instituição)",
-                value=item.get("nome", ""),
-                key=f"banca_sup_nome_{mat}_{etapa}_{i}",
-            )
-            vinc_atual = item.get("vinculo") if item.get("vinculo") in VINCULOS_BANCA else VINCULOS_BANCA[0]
-            vinc_s = col_vinc.selectbox(
-                "Vínculo",
-                VINCULOS_BANCA,
-                index=VINCULOS_BANCA.index(vinc_atual),
-                key=f"banca_sup_vinc_{mat}_{etapa}_{i}",
-            )
-            suplentes_lista[i] = {"nome": nome_s, "vinculo": vinc_s}
-
+            suplentes_lista[i] = {
+                "nome": col_nome.text_input(f"Suplente {i + 1}", value=item.get("nome", ""), key=f"banca_sup_nome_{mat}_{etapa}_{i}"),
+                "vinculo": col_vinc.selectbox("Vínculo", VINCULOS_BANCA, index=VINCULOS_BANCA.index(item.get("vinculo")) if item.get("vinculo") in VINCULOS_BANCA else 0, key=f"banca_sup_vinc_{mat}_{etapa}_{i}"),
+            }
         resultado = st.selectbox("Situação / Resultado", RESULTADOS_BANCA, index=idx_res)
         enviado = st.form_submit_button(f"Salvar Banca de {etapa}", type="primary")
 
-    st.markdown("##### ➕ / ➖ Ajustar Quantidade de Membros e Suplentes")
     b1, b2, b3, b4 = st.columns(4)
-    if b1.button("➕ Adicionar Membro Titular", key=f"btn_add_tit_{mat}_{etapa}", **FULL):
+    if b1.button("➕ Titular", key=f"btn_add_tit_{mat}_{etapa}", **FULL):
         titulares_lista.append({"nome": "", "vinculo": "Externo"})
         st.rerun()
-    if len(titulares_lista) > 1 and b2.button("➖ Remover Último Titular", key=f"btn_rem_tit_{mat}_{etapa}", **FULL):
+    if len(titulares_lista) > 1 and b2.button("➖ Titular", key=f"btn_rem_tit_{mat}_{etapa}", **FULL):
         titulares_lista.pop()
         st.rerun()
-    if b3.button("➕ Adicionar Suplente", key=f"btn_add_sup_{mat}_{etapa}", **FULL):
+    if b3.button("➕ Suplente", key=f"btn_add_sup_{mat}_{etapa}", **FULL):
         suplentes_lista.append({"nome": "", "vinculo": "Interno"})
         st.rerun()
-    if len(suplentes_lista) > 1 and b4.button("➖ Remover Último Suplente", key=f"btn_rem_sup_{mat}_{etapa}", **FULL):
+    if len(suplentes_lista) > 1 and b4.button("➖ Suplente", key=f"btn_rem_sup_{mat}_{etapa}", **FULL):
         suplentes_lista.pop()
         st.rerun()
 
     if enviado:
-        titulares_validos = [t for t in titulares_lista if t.get("nome", "").strip()]
-        m2_str = (
-            _formatar_item_banca(titulares_validos[0]["nome"], titulares_validos[0]["vinculo"])
-            if titulares_validos
-            else ""
-        )
-        m3_str = _consolidar_lista_banca(titulares_validos[1:]) if len(titulares_validos) > 1 else ""
-        m4_str = _consolidar_lista_banca(suplentes_lista)
-
+        tit_ok = [t for t in titulares_lista if t.get("nome", "").strip()]
         salvar_banca_etapa(
             dados,
             mat,
@@ -3526,9 +3224,9 @@ def acao_banca(dados, alunos, lista):
                 "Hora": hora_escolhida.strftime("%H:%M"),
                 "Local_Link": local.strip(),
                 "Membro_1_Presidente": m1.strip(),
-                "Membro_2": m2_str,
-                "Membro_3": m3_str,
-                "Membro_4_Suplente": m4_str,
+                "Membro_2": _formatar_item_banca(tit_ok[0]["nome"], tit_ok[0]["vinculo"]) if tit_ok else "",
+                "Membro_3": _consolidar_lista_banca(tit_ok[1:]) if len(tit_ok) > 1 else "",
+                "Membro_4_Suplente": _consolidar_lista_banca(suplentes_lista),
                 "Resultado": resultado,
             },
         )
@@ -3544,21 +3242,10 @@ def acao_atividade(dados, alunos, lista):
         return
     with st.form(_chave_form("form_ativ", mat)):
         data = st.text_input("Data / Período")
-        descricao = st.text_area("Descrição da Atividade (Estágio docência, organização de evento, etc.)")
+        descricao = st.text_area("Descrição da Atividade")
         horas = st.text_input("Carga Horária ou Créditos Equivalentes")
         if st.form_submit_button("Salvar Atividade"):
-            registrar(
-                dados,
-                "Atividades",
-                {
-                    "Matricula": mat,
-                    "Data": data,
-                    "Descricao_Atividade": descricao,
-                    "Horas_Creditos": horas,
-                    **OFICIAL,
-                },
-                "Atividade registrada!",
-            )
+            registrar(dados, "Atividades", {"Matricula": mat, "Data": data, "Descricao_Atividade": descricao, "Horas_Creditos": horas, **OFICIAL}, "Atividade registrada!")
             _resetar_form("form_ativ", mat)
 
 
@@ -3603,9 +3290,7 @@ def portal_orientando(dados: dict):
         mat_input = col1.text_input("Matrícula", placeholder="Ex.: 2024108942")
         email_input = col2.text_input("E-mail", placeholder="discente@ppg.edu.br")
         col3.markdown("<div style='height: 27px;'></div>", unsafe_allow_html=True)
-        consultar_clicado = col3.button("🔍 Consultar Meus Dados", type="primary", **FULL)
-
-        if consultar_clicado:
+        if col3.button("🔍 Consultar Meus Dados", type="primary", **FULL):
             mat_limpa = mat_input.strip()
             st.session_state["aluno_logado_mat"] = mat_limpa
             st.session_state["aluno_logado_email"] = email_input.lower().strip()
@@ -3615,35 +3300,19 @@ def portal_orientando(dados: dict):
     email = st.session_state.get("aluno_logado_email", "")
     if not (mat or email):
         renderizar_painel_rapido_orientando("visitante")
-        st.info(
-            "Informe sua **Matrícula** e **E-mail** acima e clique em **Consultar Meus Dados** "
-            "para abrir o painel completo do orientando e seus eventos agendados."
-        )
+        st.info("Informe sua **Matrícula** e **E-mail** acima e clique em **Consultar Meus Dados**.")
         return
     df = dados["Orientandos"]
-    achou = df[
-        (df["Matricula"].astype(str).str.strip() == mat)
-        & (df["Email"].astype(str).str.lower().str.strip() == email)
-    ]
+    achou = df[(df["Matricula"].astype(str).str.strip() == mat) & (df["Email"].astype(str).str.lower().str.strip() == email)]
     if achou.empty:
         st.error("Matrícula ou e-mail não encontrados. Verifique os dados com seu orientador.")
     else:
-        exibir_painel_aluno(
-            mat,
-            dados,
-            permitir_sugestao=True,
-            permitir_gestao_banca=False,
-            exibir_cabecalho_proprio=False,
-        )
+        exibir_painel_aluno(mat, dados, permitir_sugestao=True, permitir_gestao_banca=False, exibir_cabecalho_proprio=False)
 
 
 def painel_orientador(dados: dict):
     if not st.session_state.get("autenticado_orientador", False):
-        renderizar_banner_apresentacao(
-            titulo="Acesso do Orientador",
-            subtitulo="Entre com sua senha para abrir o Painel de Gestão e gerenciar orientações.",
-            badge="Gestão Acadêmica",
-        )
+        renderizar_banner_apresentacao(titulo="Acesso do Orientador", subtitulo="Entre com sua senha para abrir o Painel de Gestão.", badge="Gestão Acadêmica")
         senha = st.text_input("Digite a senha do orientador", type="password", key="input_senha_orientador")
         if st.button("Entrar no Painel", type="primary", key="btn_entrar_orientador"):
             if hmac.compare_digest(senha.encode("utf-8"), SENHA_ORIENTADOR.strip().encode("utf-8")):
@@ -3678,36 +3347,21 @@ def painel_orientador(dados: dict):
     sync_alvo = st.session_state.pop("_sync_acao_orientador", None)
     if sync_alvo in MENU_ORIENTADOR:
         st.session_state["selectbox_acao_orientador"] = sync_alvo
-
     if st.session_state.get("selectbox_acao_orientador") not in MENU_ORIENTADOR:
         st.session_state["selectbox_acao_orientador"] = st.session_state.get("acao_selecionada", MENU_ORIENTADOR[0])
         if st.session_state["selectbox_acao_orientador"] not in MENU_ORIENTADOR:
             st.session_state["selectbox_acao_orientador"] = MENU_ORIENTADOR[0]
 
-    acao = st.sidebar.selectbox(
-        "O que deseja fazer?",
-        MENU_ORIENTADOR,
-        key="selectbox_acao_orientador",
-    )
+    acao = st.sidebar.selectbox("O que deseja fazer?", MENU_ORIENTADOR, key="selectbox_acao_orientador")
     st.session_state["acao_selecionada"] = acao
 
     if acao != MENU_ORIENTADOR[0]:
-        st.button(
-            "⬅️ Voltar ao Painel de Comandos",
-            key="btn_voltar_painel_inicial",
-            on_click=_abrir_acao_orientador,
-            args=(MENU_ORIENTADOR[0],),
-        )
+        st.button("⬅️ Voltar ao Painel de Comandos", key="btn_voltar_painel_inicial", on_click=_abrir_acao_orientador, args=(MENU_ORIENTADOR[0],))
 
     lista = {f"{r['Nome']} ({r['Matricula']})": str(r["Matricula"]) for _, r in alunos.iterrows()}
     ACOES_ORIENTADOR[acao](dados, alunos, lista)
 
-    st.sidebar.download_button(
-        label="📥 Baixar Backup (.xlsx)",
-        data=gerar_excel_bytes_de_dados(dados),
-        file_name="controle_orientandos_backup.xlsx",
-        mime=MIME_XLSX,
-    )
+    st.sidebar.download_button("📥 Baixar Backup (.xlsx)", data=gerar_excel_bytes_de_dados(dados), file_name="controle_orientandos_backup.xlsx", mime=MIME_XLSX)
 
 
 # ============================================================ PONTO DE ENTRADA
