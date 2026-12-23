@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 import base64
 import hmac
 import io
@@ -18,6 +19,20 @@ import streamlit as st
 from dateutil.relativedelta import relativedelta
 from lxml import etree
 from pypdf import PdfReader
+
+from multi_orientador_supabase import (
+    filtrar_df_por_orientador,
+    get_contato_orientador_por_matricula,
+    get_matriculas_do_orientador,
+    logout_orientador,
+    notificar_discente_pelo_orientador,
+    notificar_orientador_sobre_discente,
+    orientador_atual,
+    render_admin_orientadores,
+    render_login_orientador,
+    renderizar_botao_download_anexo,
+    salvar_anexo,
+)
 
 # ============================================================ CONFIGURAÇÃO
 
@@ -204,7 +219,7 @@ EXEMPLOS_PLANO = {c: "" for c in CAMPOS_PLANO_ESTRUTURADO} | {
 }
 
 ESTRUTURA_ABAS = {
-    "Orientandos": "Matricula Nome Email Nivel Ano_Entrada Meses_Prorrogacao Previsao_Conclusao Projeto Status".split(),
+    "Orientandos": "Matricula Nome Email Nivel Ano_Entrada Meses_Prorrogacao Previsao_Conclusao Projeto Status Orientador_ID".split(),
     "Disciplinas_Ofertadas": "Codigo Nome_Disciplina Tipo Creditos".split(),
     "Creditos": (
         "ID Matricula Codigo_Disciplina Tipo Atividade_Disciplina Creditos Semestre Situacao "
@@ -233,7 +248,7 @@ ESTRUTURA_ABAS = {
     "Atividades": "ID Matricula Data Descricao_Atividade Horas_Creditos Validacao_Status Origem_Registro".split(),
     "Reunioes": (
         "ID Matricula Nome_Orientando Email_Orientando Email_Orientador Data_Reuniao Hora Local_Link "
-        "Pauta Email_Enviado"
+        "Pauta Email_Enviado Orientador_ID"
     ).split(),
 }
 
@@ -266,336 +281,79 @@ CSS_RESPONSIVO = """
     --font-mono: 'Spline Sans Mono', monospace;
 }
 
-.stApp {
-    background-color: var(--surface);
-    color: var(--ink);
-    font-family: var(--font-body);
-}
-.block-container {
-    max-width: 1280px;
-    padding-top: 1.5rem;
-    padding-bottom: 2.5rem;
-}
-h1, h2, h3, .stitch-display {
-    font-family: var(--font-display) !important;
-    color: var(--ink);
-}
+.stApp { background-color: var(--surface); color: var(--ink); font-family: var(--font-body); }
+.block-container { max-width: 1280px; padding-top: 1.5rem; padding-bottom: 2.5rem; }
+h1, h2, h3, .stitch-display { font-family: var(--font-display) !important; color: var(--ink); }
 
-/* Sidebar */
-section[data-testid="stSidebar"] {
-    background-color: var(--surface-card);
-    border-right: 1px solid var(--border);
-}
+section[data-testid="stSidebar"] { background-color: var(--surface-card); border-right: 1px solid var(--border); }
 .sidebar-brand {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px;
-    margin-bottom: 12px;
-    border-radius: 12px;
-    background: var(--surface-subtle);
-    border: 1px solid var(--border);
+    display: flex; align-items: center; gap: 12px; padding: 12px; margin-bottom: 12px;
+    border-radius: 12px; background: var(--surface-subtle); border: 1px solid var(--border);
     border-left: 4px solid var(--purple);
 }
 .sidebar-brand img {
-    width: 48px;
-    height: 48px;
-    object-fit: contain;
-    border-radius: 8px;
-    background: var(--surface-card);
-    padding: 2px;
-    border: 1px solid var(--border);
-    flex-shrink: 0;
+    width: 48px; height: 48px; object-fit: contain; border-radius: 8px;
+    background: var(--surface-card); padding: 2px; border: 1px solid var(--border); flex-shrink: 0;
 }
-.sidebar-brand-title {
-    font-family: var(--font-display);
-    font-weight: 700;
-    font-size: 1.05rem;
-    color: var(--purple);
-    line-height: 1.15;
-}
-.sidebar-brand-sub {
-    font-family: var(--font-body);
-    font-size: 0.78rem;
-    color: var(--muted);
-    margin-top: 2px;
-}
+.sidebar-brand-title { font-family: var(--font-display); font-weight: 700; font-size: 1.05rem; color: var(--purple); line-height: 1.15; }
+.sidebar-brand-sub { font-family: var(--font-body); font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
 
-/* Cabeçalho / Banner unificado */
 .stitch-header-card {
-    background: var(--surface-card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 20px 24px;
-    margin-bottom: 18px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 20px;
-    flex-wrap: wrap;
+    background: var(--surface-card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 20px 24px; margin-bottom: 18px; display: flex; align-items: center;
+    justify-content: space-between; gap: 20px; flex-wrap: wrap;
 }
-.stitch-header-left {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-}
+.stitch-header-left { display: flex; align-items: center; gap: 16px; }
 .stitch-icon-box {
-    width: 52px;
-    height: 52px;
-    border-radius: 10px;
-    background: var(--surface-card);
-    border: 1px solid var(--border);
-    color: var(--purple);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 1.5rem;
-    padding: 4px;
-    flex-shrink: 0;
+    width: 52px; height: 52px; border-radius: 10px; background: var(--surface-card);
+    border: 1px solid var(--border); color: var(--purple); display: flex; align-items: center;
+    justify-content: center; font-size: 1.5rem; padding: 4px; flex-shrink: 0;
 }
-.stitch-icon-box img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    border-radius: 6px;
-}
-.stitch-h1 {
-    font-family: var(--font-display) !important;
-    font-size: 2.15rem;
-    font-weight: 700;
-    line-height: 1.1;
-    letter-spacing: -0.35px;
-    color: var(--purple);
-    margin: 0 0 4px 0;
-}
-.stitch-subtitle {
-    font-family: var(--font-body);
-    font-size: 0.92rem;
-    color: var(--muted);
-    margin: 0;
-}
+.stitch-icon-box img { width: 100%; height: 100%; object-fit: contain; border-radius: 6px; }
+.stitch-h1 { font-family: var(--font-display) !important; font-size: 2.15rem; font-weight: 700; line-height: 1.1; letter-spacing: -0.35px; color: var(--purple); margin: 0 0 4px 0; }
+.stitch-subtitle { font-family: var(--font-body); font-size: 0.92rem; color: var(--muted); margin: 0; }
 .stitch-badge-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 14px;
-    border-radius: 9999px;
-    font-family: var(--font-body);
-    font-size: 0.78rem;
-    font-weight: 700;
-    background: var(--purple-soft);
-    color: var(--purple-dark);
-    border: 1px solid rgba(76, 42, 133, 0.25);
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 9999px;
+    font-family: var(--font-body); font-size: 0.78rem; font-weight: 700; background: var(--purple-soft);
+    color: var(--purple-dark); border: 1px solid rgba(76, 42, 133, 0.25);
 }
 
-/* Cartão de identificação do discente */
-.stitch-student-card {
-    background: var(--surface-card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 22px 24px;
-    margin-bottom: 18px;
-}
-.stitch-student-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 14px;
-    flex-wrap: wrap;
-    margin-bottom: 16px;
-}
-.stitch-student-name {
-    font-family: var(--font-display) !important;
-    font-size: 1.75rem;
-    font-weight: 700;
-    color: var(--ink);
-    margin: 0 0 6px 0;
-    line-height: 1.15;
-}
-.stitch-badges-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-    margin-bottom: 6px;
-}
-.badge-teal {
-    background: var(--teal-soft);
-    color: #00201D;
-    font-size: 0.76rem;
-    font-weight: 700;
-    padding: 3px 10px;
-    border-radius: 9999px;
-}
-.badge-success {
-    background: var(--success-bg);
-    color: var(--success-fg);
-    font-size: 0.76rem;
-    font-weight: 700;
-    padding: 3px 10px;
-    border-radius: 9999px;
-}
-.badge-warning {
-    background: var(--open-access-soft);
-    color: #552000;
-    border: 1px solid rgba(232, 106, 23, 0.45);
-    font-size: 0.78rem;
-    font-weight: 700;
-    padding: 5px 12px;
-    border-radius: 9999px;
-}
-.badge-purple {
-    background: var(--purple-soft);
-    color: var(--purple-dark);
-    font-size: 0.76rem;
-    font-weight: 700;
-    padding: 3px 10px;
-    border-radius: 9999px;
-}
-.stitch-meta-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 16px;
-    padding-top: 14px;
-    border-top: 1px solid var(--border);
-}
-.stitch-meta-label {
-    font-size: 0.76rem;
-    font-weight: 700;
-    color: var(--muted);
-    display: block;
-    margin-bottom: 2px;
-}
-.stitch-meta-val-mono {
-    font-family: var(--font-mono);
-    font-size: 0.86rem;
-    font-weight: 600;
-    color: var(--ink);
-    font-variant-numeric: tabular-nums;
-}
-.stitch-meta-val {
-    font-family: var(--font-body);
-    font-size: 0.94rem;
-    font-weight: 700;
-    color: var(--ink);
-}
-.stitch-project-box {
-    margin-top: 16px;
-    background: var(--surface-subtle);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 12px 14px;
-    font-size: 0.92rem;
-    color: var(--ink);
-}
-.stitch-project-label {
-    font-weight: 700;
-    color: var(--teal);
-    margin-right: 6px;
-}
+.stitch-student-card { background: var(--surface-card); border: 1px solid var(--border); border-radius: 12px; padding: 22px 24px; margin-bottom: 18px; }
+.stitch-student-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
+.stitch-student-name { font-family: var(--font-display) !important; font-size: 1.75rem; font-weight: 700; color: var(--ink); margin: 0 0 6px 0; line-height: 1.15; }
+.stitch-badges-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
+.badge-teal { background: var(--teal-soft); color: #00201D; font-size: 0.76rem; font-weight: 700; padding: 3px 10px; border-radius: 9999px; }
+.badge-success { background: var(--success-bg); color: var(--success-fg); font-size: 0.76rem; font-weight: 700; padding: 3px 10px; border-radius: 9999px; }
+.badge-warning { background: var(--open-access-soft); color: #552000; border: 1px solid rgba(232, 106, 23, 0.45); font-size: 0.78rem; font-weight: 700; padding: 5px 12px; border-radius: 9999px; }
+.badge-purple { background: var(--purple-soft); color: var(--purple-dark); font-size: 0.76rem; font-weight: 700; padding: 3px 10px; border-radius: 9999px; }
+.stitch-meta-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+.stitch-meta-label { font-size: 0.76rem; font-weight: 700; color: var(--muted); display: block; margin-bottom: 2px; }
+.stitch-meta-val-mono { font-family: var(--font-mono); font-size: 0.86rem; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.stitch-meta-val { font-family: var(--font-body); font-size: 0.94rem; font-weight: 700; color: var(--ink); }
+.stitch-project-box { margin-top: 16px; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; font-size: 0.92rem; color: var(--ink); }
+.stitch-project-label { font-weight: 700; color: var(--teal); margin-right: 6px; }
 
-/* Agenda / Linha do Tempo estilo Google Agenda */
-.agenda-event-card {
-    background: var(--surface-card);
-    border: 1px solid var(--border);
-    border-left: 4px solid var(--purple);
-    border-radius: 10px;
-    padding: 12px 16px;
-    margin-bottom: 10px;
-}
+.agenda-event-card { background: var(--surface-card); border: 1px solid var(--border); border-left: 4px solid var(--purple); border-radius: 10px; padding: 12px 16px; margin-bottom: 10px; }
 .agenda-event-card.tipo-reuniao { border-left-color: var(--teal); }
 .agenda-event-card.tipo-banca { border-left-color: var(--purple); }
 .agenda-event-card.tipo-prazo { border-left-color: var(--open-access); }
-.agenda-event-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 4px;
-}
-.agenda-when {
-    font-family: var(--font-mono);
-    font-size: 0.84rem;
-    font-weight: 600;
-    color: var(--purple-dark);
-}
-.agenda-title {
-    font-size: 1rem;
-    font-weight: 700;
-    color: var(--ink);
-    margin-bottom: 3px;
-}
-.agenda-meta {
-    font-size: 0.86rem;
-    color: var(--muted);
-}
+.agenda-event-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.agenda-when { font-family: var(--font-mono); font-size: 0.84rem; font-weight: 600; color: var(--purple-dark); }
+.agenda-title { font-size: 1rem; font-weight: 700; color: var(--ink); margin-bottom: 3px; }
+.agenda-meta { font-size: 0.86rem; color: var(--muted); }
 
-/* Painéis de acesso rápido */
-[class*="st-key-painel_"] {
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 18px 20px;
-    margin-bottom: 16px;
-    background: var(--surface-card);
-}
-.topic-desc-row {
-    display: flex;
-    gap: 12px;
-    margin-top: -4px;
-    margin-bottom: 10px;
-}
-.topic-desc-card {
-    font-size: 0.82rem;
-    color: var(--muted);
-    text-align: center;
-    padding: 2px 4px;
-}
+[class*="st-key-painel_"] { border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; background: var(--surface-card); }
+.topic-desc-row { display: flex; gap: 12px; margin-top: -4px; margin-bottom: 10px; }
+.topic-desc-card { font-size: 0.82rem; color: var(--muted); text-align: center; padding: 2px 4px; }
 
-/* Botões e métricas */
-button[kind="primary"] {
-    background-color: var(--open-access) !important;
-    border-color: var(--open-access) !important;
-    color: var(--ink) !important;
-    font-family: var(--font-body) !important;
-    font-weight: 700 !important;
-    border-radius: 8px !important;
-}
-button[kind="primary"]:hover {
-    background-color: #D45C0E !important;
-    border-color: #D45C0E !important;
-}
-button[kind="secondary"] {
-    background-color: var(--surface-card) !important;
-    border-color: var(--border) !important;
-    color: var(--ink) !important;
-    font-family: var(--font-body) !important;
-    font-weight: 700 !important;
-    border-radius: 8px !important;
-}
-button[kind="secondary"]:hover {
-    border-color: var(--teal) !important;
-    background-color: rgba(15, 118, 110, 0.06) !important;
-}
-div[data-testid="stMetric"] {
-    background: var(--surface-card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 14px 16px;
-}
-div[data-testid="stMetricLabel"] {
-    font-family: var(--font-body) !important;
-    font-weight: 700 !important;
-    color: var(--muted) !important;
-}
-div[data-testid="stMetricValue"] {
-    font-family: var(--font-mono) !important;
-    font-variant-numeric: tabular-nums;
-    color: var(--ink) !important;
-}
-div[data-testid="stDataFrame"] > div, div[data-testid="stDataEditor"] > div {
-    overflow-x: auto !important;
-}
+button[kind="primary"] { background-color: var(--open-access) !important; border-color: var(--open-access) !important; color: var(--ink) !important; font-family: var(--font-body) !important; font-weight: 700 !important; border-radius: 8px !important; }
+button[kind="primary"]:hover { background-color: #D45C0E !important; border-color: #D45C0E !important; }
+button[kind="secondary"] { background-color: var(--surface-card) !important; border-color: var(--border) !important; color: var(--ink) !important; font-family: var(--font-body) !important; font-weight: 700 !important; border-radius: 8px !important; }
+button[kind="secondary"]:hover { border-color: var(--teal) !important; background-color: rgba(15, 118, 110, 0.06) !important; }
+div[data-testid="stMetric"] { background: var(--surface-card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+div[data-testid="stMetricLabel"] { font-family: var(--font-body) !important; font-weight: 700 !important; color: var(--muted) !important; }
+div[data-testid="stMetricValue"] { font-family: var(--font-mono) !important; font-variant-numeric: tabular-nums; color: var(--ink) !important; }
+div[data-testid="stDataFrame"] > div, div[data-testid="stDataEditor"] > div { overflow-x: auto !important; }
 
 @media (max-width: 768px) {
     .block-container { padding-left: 0.9rem !important; padding-right: 0.9rem !important; padding-top: 1rem !important; }
@@ -870,7 +628,7 @@ def _numerizar(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _padronizar_dados_carregados(brutos: dict) -> dict:
-    padroes = {"Validacao_Status": "Aprovado", "Origem_Registro": "Orientador"}
+    padroes = {"Validacao_Status": "Aprovado", "Origem_Registro": "Orientador", "Orientador_ID": ""}
     dados = {}
     for aba, colunas in ESTRUTURA_ABAS.items():
         df = brutos.get(aba)
@@ -973,6 +731,17 @@ def gerar_excel_bytes_de_dados(dados: dict) -> bytes:
     return buf.getvalue()
 
 
+def _filtrar_dados_carteira(dados_globais: dict, orientador_id: str, mats_orientador: set[str]) -> dict:
+    """Retorna um dicionário com as tabelas isoladas exclusivamente para a carteira do orientador."""
+    filtrados = {}
+    for aba, df in dados_globais.items():
+        if aba == "Disciplinas_Ofertadas":
+            filtrados[aba] = df.copy()
+        else:
+            filtrados[aba] = filtrar_df_por_orientador(df, orientador_id, mats_orientador)
+    return filtrados
+
+
 def adicionar_registros(dados: dict, aba: str, registros: list[dict]):
     base = proximo_id(dados[aba]) if "ID" in ESTRUTURA_ABAS[aba] else None
     linhas = [({"ID": base + i} if base is not None else {}) | r for i, r in enumerate(registros)]
@@ -985,7 +754,29 @@ def registrar(dados: dict, aba: str, registro: dict, mensagem: str):
     st.success(mensagem)
 
 
-def salvar_anexo_plano(arquivo, matricula: str) -> str:
+def _resolver_orientador_id_para_matricula(dados: dict, matricula: str) -> str:
+    perfil = orientador_atual()
+    if perfil.get("orientador_id"):
+        return perfil["orientador_id"]
+    match = filtrar_matricula(dados.get("Orientandos", pd.DataFrame()), matricula)
+    if not match.empty and "Orientador_ID" in match.columns:
+        oid = _txt(match.iloc[0].get("Orientador_ID"))
+        if oid:
+            return oid
+    contato = get_contato_orientador_por_matricula(matricula)
+    if contato and contato.get("orientador_id"):
+        return contato["orientador_id"]
+    return "edgar_bisset"
+
+
+def salvar_anexo_plano(arquivo, matricula: str, orientador_id: str = "") -> str:
+    """Envia anexo para o bucket privado do Supabase Storage (com fallback local)."""
+    oid = (orientador_id or "").strip() or orientador_atual().get("orientador_id") or "sem_orientador"
+    ok, resultado = salvar_anexo(arquivo, oid, matricula, pasta_local_fallback=PASTA_PLANOS)
+    if ok:
+        return resultado
+    # Contingência local caso o Storage retorne erro transitório
+    st.warning(f"Storage indisponível no momento ({resultado}). Salvando localmente como contingência.")
     os.makedirs(PASTA_PLANOS, exist_ok=True)
     nome = f"{matricula}_{datetime.now():%Y%m%d_%H%M%S}_{nome_arquivo_seguro(arquivo.name)}"
     with open(os.path.join(PASTA_PLANOS, nome), "wb") as f_out:
@@ -995,8 +786,18 @@ def salvar_anexo_plano(arquivo, matricula: str) -> str:
 
 def _renderizar_botao_anexo(arq: str, key_prefix: str):
     nome = _txt(arq)
+    if not nome:
+        return
+    # Se for caminho no Storage (contém "/") ou arquivo local existente
+    if "/" in nome:
+        renderizar_botao_download_anexo(
+            nome,
+            label=f"📎 Baixar documento anexado ({os.path.basename(nome)})",
+            key=f"{key_prefix}_{nome}",
+        )
+        return
     caminho = os.path.join(PASTA_PLANOS, nome)
-    if nome and os.path.exists(caminho):
+    if os.path.exists(caminho):
         with open(caminho, "rb") as f_anexo:
             st.download_button(
                 label=f"📎 Baixar documento anexado ({nome})",
@@ -1162,7 +963,14 @@ def _obter_config_smtp() -> tuple[str, int, str, str, str]:
     return host, port, user, senha, remetente
 
 
-def _email_orientador_destino(dados: dict) -> str:
+def _email_orientador_destino(dados: dict, mat: str = "") -> str:
+    if mat:
+        contato = get_contato_orientador_por_matricula(mat)
+        if contato and contato.get("email"):
+            return contato["email"]
+    perfil = orientador_atual()
+    if perfil.get("orientador_email"):
+        return perfil["orientador_email"]
     if EMAIL_ORIENTADOR_PADRAO.strip():
         return EMAIL_ORIENTADOR_PADRAO.strip()
     df_reun = dados.get("Reunioes", pd.DataFrame())
@@ -1262,13 +1070,10 @@ def enviar_lote_personalizado_smtp(
 def _notificar_orientador_por_alteracao(
     dados: dict, mat: str, secao: str, campos_alterados: list[str], detalhe_anexo: str = ""
 ):
-    """Notificação simples para o orientador quando o discente insere ou modifica informações."""
-    dest_ori = _email_orientador_destino(dados)
-    if not dest_ori:
-        return
-
+    """Notificação Orientando -> Orientador roteada pelo dono da matrícula."""
     match = filtrar_matricula(dados.get("Orientandos", pd.DataFrame()), mat)
     nome_aluno = _txt(match.iloc[0].get("Nome")) if not match.empty else f"Matrícula {mat}"
+    email_aluno = _txt(match.iloc[0].get("Email")) if not match.empty else ""
     campos_txt = ", ".join(c for c in campos_alterados if c) or "dados do registro"
     chave_notif = f"_notif_ori_{mat}_{secao}_{campos_txt}_{detalhe_anexo}"
     agora = datetime.now().timestamp()
@@ -1284,10 +1089,15 @@ def _notificar_orientador_por_alteracao(
         linhas.append(f"Arquivo anexado: {detalhe_anexo}.")
     linhas.append("Acesse o Painel do Orientador -> Validar Sugestões dos Orientandos para revisar.")
 
-    ok, msg = enviar_email_smtp([dest_ori], assunto, "\n".join(linhas))
+    ok, msg = notificar_orientador_sobre_discente(
+        matricula=mat,
+        assunto=assunto,
+        mensagem="\n".join(linhas),
+        email_discente=email_aluno or None,
+    )
     st.session_state[chave_notif] = agora
     if ok:
-        st.caption(f"✉️ Orientador notificado por e-mail ({dest_ori}).")
+        st.caption("✉️ Orientador responsável notificado por e-mail.")
     else:
         st.caption(f"ℹ️ Registro salvo; notificação por e-mail não enviada ({msg}).")
 
@@ -1295,7 +1105,7 @@ def _notificar_orientador_por_alteracao(
 def _notificar_orientando_por_atualizacao(
     dados: dict, mat: str, titulo_atualizacao: str, resumo: str, prazo: str = "", arquivo_anexo: str = ""
 ):
-    """Notificação para o orientando quando o orientador insere orientação/avanço ou envia revisão."""
+    """Notificação Orientador -> Orientando com Reply-To e assinatura do orientador logado."""
     match = filtrar_matricula(dados.get("Orientandos", pd.DataFrame()), mat)
     if match.empty:
         return
@@ -1318,12 +1128,15 @@ def _notificar_orientando_por_atualizacao(
         linhas.append(f"Prazo informado: {prazo}")
     if arquivo_anexo:
         linhas.append(
-            f"Documento revisado anexado no portal: {arquivo_anexo} "
+            f"Documento revisado anexado no portal: {os.path.basename(arquivo_anexo)} "
             "(acesse Portal do Orientando -> Orientações e Avanços para baixar)."
         )
-    linhas.extend(["", "Atenciosamente,", "Orientação Acadêmica"])
 
-    ok, msg = enviar_email_smtp([email_aluno], assunto, "\n".join(linhas))
+    ok, msg = notificar_discente_pelo_orientador(
+        email_discente=email_aluno,
+        assunto=assunto,
+        mensagem="\n".join(linhas),
+    )
     if ok:
         st.caption(f"✉️ Orientando notificado por e-mail ({email_aluno}).")
     else:
@@ -1797,7 +1610,8 @@ def bloco_importacao_plano_arquivo(dados: dict, mat: str, padrao: dict, prefixo_
         if df_valido.empty:
             st.error("Preencha pelo menos um campo relevante do plano antes de importar.")
             return
-        nome_salvo = salvar_anexo_plano(arquivo, mat)
+        oid = _resolver_orientador_id_para_matricula(dados, mat)
+        nome_salvo = salvar_anexo_plano(arquivo, mat, orientador_id=oid)
         registros = [
             {"Matricula": mat, "Arquivo_Anexo": nome_salvo, **padrao, **{c: r[c] for c in CAMPOS_PLANO_ESTRUTURADO}}
             for _, r in df_valido.iterrows()
@@ -2053,7 +1867,8 @@ def _formulario_plano_estruturado(
         st.error("Preencha ao menos o Título provisório, Resumo, Objetivo geral ou uma etapa do Cronograma.")
         return
 
-    nome_anexo = salvar_anexo_plano(arquivo_up, mat) if arquivo_up is not None else ""
+    oid = _resolver_orientador_id_para_matricula(dados, mat)
+    nome_anexo = salvar_anexo_plano(arquivo_up, mat, orientador_id=oid) if arquivo_up is not None else ""
     registro = {c: (v.strip() if isinstance(v, str) else v) for c, v in valores.items()}
     registro["Progresso_Pct"] = int(registro["Progresso_Pct"])
     registro |= {"Matricula": mat, "Cronograma_Semestres": cron_atual, "Arquivo_Anexo": nome_anexo, **padrao}
@@ -2147,7 +1962,8 @@ def _sug_orientacao(dados, mat, aluno):
             if not avancos.strip():
                 st.error("Descreva os avanços realizados.")
             else:
-                nome_anexo = salvar_anexo_plano(arquivo_up, mat) if arquivo_up is not None else ""
+                oid = _resolver_orientador_id_para_matricula(dados, mat)
+                nome_anexo = salvar_anexo_plano(arquivo_up, mat, orientador_id=oid) if arquivo_up is not None else ""
                 campos = [
                     rot
                     for rot, val in (
@@ -2784,7 +2600,8 @@ def acao_validar(dados, alunos, lista):
                                 if not recomendacao.strip():
                                     st.error("Escreva suas recomendações antes de enviar.")
                                 else:
-                                    nome_rev = salvar_anexo_plano(anexo_rev, mat) if anexo_rev is not None else ""
+                                    oid = _resolver_orientador_id_para_matricula(dados, mat)
+                                    nome_rev = salvar_anexo_plano(anexo_rev, mat, orientador_id=oid) if anexo_rev is not None else ""
                                     dados[aba].at[idx, "Validacao_Status"] = "Modificações solicitadas"
                                     if mat and mat != "sem_matricula":
                                         adicionar_registros(
@@ -2820,6 +2637,10 @@ def acao_reunioes(dados, alunos, lista):
         st.info("Cadastre um orientando primeiro.")
         return
 
+    perfil = orientador_atual()
+    email_ori_padrao = perfil.get("orientador_email") or EMAIL_ORIENTADOR_PADRAO
+    oid_atual = perfil.get("orientador_id", "")
+
     escopo = st.radio(
         "Destinatários da reunião ou comunicado:",
         ["Individual (1 orientando)", "Coletivo / Em Lote (vários ou todos os orientandos)"],
@@ -2840,7 +2661,7 @@ def acao_reunioes(dados, alunos, lista):
             local = c3.text_input("Local / Link da Sala*", value="Google Meet / Sala CIN")
             e1, e2 = st.columns(2)
             email_dest = e1.text_input("E-mail do Orientando*", value=_txt(aluno.get("Email")))
-            email_cc = e2.text_input("Seu E-mail (Cópia / Orientador)", value=EMAIL_ORIENTADOR_PADRAO)
+            email_cc = e2.text_input("Seu E-mail (Cópia / Orientador)", value=email_ori_padrao)
             pauta = st.text_area("Pauta / Observações da Reunião*")
             enviar_agora = st.checkbox("Tentar enviar e-mail diretamente via SMTP ao salvar", value=False)
 
@@ -2856,7 +2677,7 @@ def acao_reunioes(dados, alunos, lista):
                             f"Reunião de Orientação — {aluno['Nome']} ({data_str} às {hora})",
                             f"Olá, {aluno['Nome']},\n\nFoi agendada uma reunião de orientação:\n"
                             f"- Data: {data_str}\n- Horário: {hora}\n- Local / Link: {local}\n"
-                            f"- Pauta: {pauta.strip()}\n\nAtenciosamente,\nOrientação Acadêmica",
+                            f"- Pauta: {pauta.strip()}\n\nAtenciosamente,\n{perfil.get('orientador_nome') or 'Orientação Acadêmica'}",
                         )
                         status_envio = "Enviado (SMTP)" if ok else "Pendente envio manual"
                         (st.success if ok else st.warning)(msg)
@@ -2873,6 +2694,7 @@ def acao_reunioes(dados, alunos, lista):
                             "Local_Link": local.strip(),
                             "Pauta": pauta.strip(),
                             "Email_Enviado": status_envio,
+                            "Orientador_ID": oid_atual,
                         }],
                     )
                     _resetar_form("form_reuniao", mat)
@@ -2902,7 +2724,7 @@ def acao_reunioes(dados, alunos, lista):
                 "Modo de envio:",
                 ["Individual personalizado (um e-mail por orientando — usa {nome})", "Cópia oculta (Bcc único)"],
             )
-            email_cc = m2.text_input("Seu E-mail (Cópia / Remetente principal)", value=EMAIL_ORIENTADOR_PADRAO)
+            email_cc = m2.text_input("Seu E-mail (Cópia / Remetente principal)", value=email_ori_padrao)
             assunto_lote = st.text_input("Assunto do E-mail*", value="Aviso / Reunião Coletiva de Orientação")
             pauta_lote = st.text_area(
                 "Mensagem / Pauta* (use {nome} para personalizar no modo individual)",
@@ -2948,6 +2770,7 @@ def acao_reunioes(dados, alunos, lista):
                                 "Local_Link": local.strip(),
                                 "Pauta": texto_base.replace("{nome}", "Orientando(a)"),
                                 "Email_Enviado": status_envio,
+                                "Orientador_ID": oid_atual,
                             }],
                         )
 
@@ -2999,6 +2822,7 @@ def acao_ficha(dados, alunos, lista):
 
 def acao_cadastro(dados, alunos, lista):
     st.subheader("Cadastro Inicial do Orientando")
+    oid_atual = orientador_atual().get("orientador_id", "")
     with st.form(_chave_form("form_aluno", "novo")):
         c1, c2, c3 = st.columns(3)
         mat, nome, email = c1.text_input("Matrícula*"), c2.text_input("Nome Completo*"), c3.text_input("E-mail*")
@@ -3014,9 +2838,24 @@ def acao_cadastro(dados, alunos, lista):
                 st.error("Já existe um orientando cadastrado com essa matrícula.")
             else:
                 previsao, _ = calcular_previsao_conclusao(int(ano), nivel, 0)
-                adicionar_registros(dados, "Orientandos", [{"Matricula": mat.strip(), "Nome": nome.strip(), "Email": email.strip(), "Nivel": nivel, "Ano_Entrada": int(ano), "Meses_Prorrogacao": 0, "Previsao_Conclusao": previsao, "Projeto": projeto.strip(), "Status": status}])
+                adicionar_registros(
+                    dados,
+                    "Orientandos",
+                    [{
+                        "Matricula": mat.strip(),
+                        "Nome": nome.strip(),
+                        "Email": email.strip(),
+                        "Nivel": nivel,
+                        "Ano_Entrada": int(ano),
+                        "Meses_Prorrogacao": 0,
+                        "Previsao_Conclusao": previsao,
+                        "Projeto": projeto.strip(),
+                        "Status": status,
+                        "Orientador_ID": oid_atual,
+                    }],
+                )
                 _resetar_form("form_aluno", "novo")
-                st.success(f"Orientando cadastrado! Previsão inicial de conclusão: {previsao}.")
+                st.success(f"Orientando cadastrado na sua carteira! Previsão inicial de conclusão: {previsao}.")
 
 
 def acao_prorrogacao(dados, alunos, lista):
@@ -3139,7 +2978,8 @@ def acao_orientacao(dados, alunos, lista):
         )
         notificar_aluno = st.checkbox("Notificar o orientando por e-mail ao salvar", value=True)
         if st.form_submit_button("Salvar Registro"):
-            nome_anexo = salvar_anexo_plano(arquivo_up, mat) if arquivo_up is not None else ""
+            oid = _resolver_orientador_id_para_matricula(dados, mat)
+            nome_anexo = salvar_anexo_plano(arquivo_up, mat, orientador_id=oid) if arquivo_up is not None else ""
             registro = {
                 "Matricula": mat,
                 "Data": data,
@@ -3329,28 +3169,20 @@ def portal_orientando(dados: dict):
 
 
 def painel_orientador(dados: dict):
-    if not st.session_state.get("autenticado_orientador", False):
-        renderizar_banner_apresentacao(titulo="Acesso do Orientador", subtitulo="Entre com sua senha para abrir o Painel de Gestão.", badge="Gestão Acadêmica")
-        senha = st.text_input("Digite a senha do orientador", type="password", key="input_senha_orientador")
-        if st.button("Entrar no Painel", type="primary", key="btn_entrar_orientador"):
-            if hmac.compare_digest(senha.encode("utf-8"), SENHA_ORIENTADOR.strip().encode("utf-8")):
-                st.session_state["autenticado_orientador"] = True
-                st.session_state["modo_acesso"] = "Sou Orientador (Gestão)"
-                acao_inicial = st.session_state.get("acao_selecionada", MENU_ORIENTADOR[0])
-                if acao_inicial not in MENU_ORIENTADOR:
-                    acao_inicial = MENU_ORIENTADOR[0]
-                st.session_state["acao_selecionada"] = acao_inicial
-                st.session_state["_sync_acao_orientador"] = acao_inicial
-                st.rerun()
-            else:
-                st.error("Senha incorreta. Tente novamente.")
+    if not render_login_orientador():
         st.stop()
 
-    if st.sidebar.button("Sair do Modo Orientador", key="btn_sair_orientador"):
+    perfil = orientador_atual()
+    st.session_state["autenticado_orientador"] = True
+    st.session_state["modo_acesso"] = "Sou Orientador (Gestão)"
+
+    st.sidebar.markdown(f"**{perfil['orientador_nome']}**")
+    st.sidebar.caption(perfil["orientador_email"])
+    if st.sidebar.button("Sair do Modo Orientador", key="btn_sair_orientador", **FULL):
         st.session_state["autenticado_orientador"] = False
         st.session_state["acao_selecionada"] = MENU_ORIENTADOR[0]
         st.session_state["_sync_acao_orientador"] = MENU_ORIENTADOR[0]
-        st.rerun()
+        logout_orientador()
 
     renderizar_banner_apresentacao(
         titulo="Painel do Orientador",
@@ -3358,8 +3190,12 @@ def painel_orientador(dados: dict):
         badge="Coordenação e Orientação",
     )
 
-    alunos = dados["Orientandos"]
-    _renderizar_resumo_operacional_orientador(dados, alunos)
+    # Isolamento estrito 1-para-1 por carteira
+    mats_orientador = get_matriculas_do_orientador(perfil["orientador_id"])
+    dados_carteira = _filtrar_dados_carteira(dados, perfil["orientador_id"], mats_orientador)
+    alunos = dados_carteira["Orientandos"]
+
+    _renderizar_resumo_operacional_orientador(dados_carteira, alunos)
     st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
 
     sync_alvo = st.session_state.pop("_sync_acao_orientador", None)
@@ -3377,9 +3213,21 @@ def painel_orientador(dados: dict):
         st.button("⬅️ Voltar ao Painel de Comandos", key="btn_voltar_painel_inicial", on_click=_abrir_acao_orientador, args=(MENU_ORIENTADOR[0],))
 
     lista = {f"{r['Nome']} ({r['Matricula']})": str(r["Matricula"]) for _, r in alunos.iterrows()}
-    ACOES_ORIENTADOR[acao](dados, alunos, lista)
+    if acao in ("Cadastrar Novo Orientando", "Catálogo de Disciplinas", "Editar Tabelas Diretamente"):
+        ACOES_ORIENTADOR[acao](dados, alunos if acao != "Editar Tabelas Diretamente" else dados["Orientandos"], lista)
+    else:
+        ACOES_ORIENTADOR[acao](dados_carteira, alunos, lista)
 
-    st.sidebar.download_button("📥 Baixar Backup (.xlsx)", data=gerar_excel_bytes_de_dados(dados), file_name="controle_orientandos_backup.xlsx", mime=MIME_XLSX)
+    if perfil["is_admin"]:
+        with st.expander("Administração de Orientadores"):
+            render_admin_orientadores()
+
+    st.sidebar.download_button(
+        "📥 Baixar Backup (.xlsx)",
+        data=gerar_excel_bytes_de_dados(dados_carteira),
+        file_name=f"controle_orientandos_{perfil['orientador_id']}_backup.xlsx",
+        mime=MIME_XLSX,
+    )
 
 
 # ============================================================ PONTO DE ENTRADA
