@@ -30,23 +30,36 @@ from sqlalchemy.engine import Engine
 # ---------------------------------------------------------------------------
 def get_db_url() -> str:
     if "DATABASE_URL" in st.secrets:
-        return str(st.secrets["DATABASE_URL"])
-    return os.environ.get("DATABASE_URL", "")
+        return str(st.secrets["DATABASE_URL"]).strip()
+    return os.environ.get("DATABASE_URL", "").strip()
 
 
-@st.cache_resource
+def _normalizar_db_url(db_url: str) -> str:
+    if db_url.startswith("postgres://"):
+        return db_url.replace("postgres://", "postgresql+psycopg://", 1)
+    if db_url.startswith("postgresql://"):
+        return db_url.replace("postgresql://", "postgresql+psycopg://", 1)
+    return db_url
+
+
+@st.cache_resource(show_spinner=False)
+def _criar_engine_cacheado(db_url_normalizada: str) -> Engine:
+    return create_engine(db_url_normalizada, pool_pre_ping=True)
+
+
 def get_engine() -> Engine:
     db_url = get_db_url()
     if not db_url:
         raise RuntimeError("DATABASE_URL não configurada nos Secrets.")
+    return _criar_engine_cacheado(_normalizar_db_url(db_url))
 
-    # Normaliza prefixos para usar explicitamente o driver psycopg (v3)
-    if db_url.startswith("postgres://"):
-        db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
-    elif db_url.startswith("postgresql://"):
-        db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
 
-    return create_engine(db_url, pool_pre_ping=True)
+def _flag_ativa(valor: Any) -> bool:
+    if isinstance(valor, bool):
+        return valor
+    if valor is None:
+        return False
+    return str(valor).strip().lower() in ("sim", "true", "1", "s", "yes")
 
 
 # ---------------------------------------------------------------------------
@@ -63,16 +76,21 @@ def gerar_hash_pbkdf2(senha: str, iteracoes: int = 200_000) -> str:
     return f"pbkdf2_sha256${iteracoes}${salt}${dk}"
 
 
-def verificar_senha_pbkdf2(senha: str, stored_hash: str) -> bool:
+def verificar_senha_pbkdf2(senha: str, stored_hash: Optional[str]) -> bool:
+    if not senha or not stored_hash:
+        return False
     try:
-        alg, iters, salt, digest = str(stored_hash).split("$", 3)
+        alg, iters, salt, digest = str(stored_hash).strip().split("$", 3)
         if alg != "pbkdf2_sha256":
+            return False
+        n_iters = int(iters)
+        if n_iters <= 0 or not salt or not digest:
             return False
         dk = hashlib.pbkdf2_hmac(
             "sha256",
             senha.encode("utf-8"),
             salt.encode("utf-8"),
-            int(iters),
+            n_iters,
         ).hex()
         return hmac.compare_digest(dk, digest)
     except Exception:
@@ -102,16 +120,16 @@ def autenticar_orientador(email: str, senha: str) -> Optional[Dict[str, Any]]:
 
     if not row:
         return None
-    if str(row["Ativo"]).strip().lower() not in ("sim", "true", "1", "s"):
+    if not _flag_ativa(row.get("Ativo")):
         return None
-    if not verificar_senha_pbkdf2(senha, row["Senha_Hash"]):
+    if not verificar_senha_pbkdf2(senha, row.get("Senha_Hash")):
         return None
 
     return {
         "orientador_id": str(row["Orientador_ID"]).strip(),
         "orientador_nome": str(row["Nome"]).strip(),
         "orientador_email": str(row["Email"]).strip(),
-        "is_admin": str(row["Is_Admin"]).strip().lower() in ("sim", "true", "1", "s"),
+        "is_admin": _flag_ativa(row.get("Is_Admin")),
     }
 
 
@@ -170,7 +188,8 @@ def orientador_atual() -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 def get_matriculas_do_orientador(orientador_id: str) -> Set[str]:
     """Retorna o conjunto exato de matrículas pertencentes à carteira."""
-    if not orientador_id:
+    oid = (orientador_id or "").strip()
+    if not oid:
         return set()
     engine = get_engine()
     query = text(
@@ -181,7 +200,7 @@ def get_matriculas_do_orientador(orientador_id: str) -> Set[str]:
         """
     )
     with engine.connect() as conn:
-        rows = conn.execute(query, {"oid": orientador_id}).fetchall()
+        rows = conn.execute(query, {"oid": oid}).fetchall()
     return {str(r[0]).strip() for r in rows if r[0] is not None and str(r[0]).strip()}
 
 
@@ -200,11 +219,16 @@ def filtrar_df_por_orientador(
     if df is None or df.empty:
         return df
 
+    oid = str(orientador_id or "").strip()
     if coluna_oid in df.columns:
-        return df[df[coluna_oid].astype(str).str.strip() == str(orientador_id).strip()].copy()
+        return df[df[coluna_oid].astype(str).str.strip() == oid].copy()
 
     if coluna_matricula in df.columns:
-        mats = matriculas_permitidas if matriculas_permitidas is not None else get_matriculas_do_orientador(orientador_id)
+        mats = (
+            matriculas_permitidas
+            if matriculas_permitidas is not None
+            else get_matriculas_do_orientador(oid)
+        )
         return df[df[coluna_matricula].astype(str).str.strip().isin(mats)].copy()
 
     return df.iloc[0:0].copy()
@@ -215,7 +239,7 @@ def filtrar_df_por_orientador(
 # ---------------------------------------------------------------------------
 def get_contato_orientador_por_matricula(matricula: str) -> Optional[Dict[str, str]]:
     """
-    Dado a matrícula do discente, descobre quem é o orientador responsável
+    Dada a matrícula do discente, descobre quem é o orientador responsável
     e retorna {'orientador_id', 'nome', 'email'}.
     """
     mat = (matricula or "").strip()
@@ -225,19 +249,18 @@ def get_contato_orientador_por_matricula(matricula: str) -> Optional[Dict[str, s
     engine = get_engine()
     query = text(
         """
-        SELECT o."Orientador_ID", o."Nome", o."Email"
+        SELECT o."Orientador_ID", o."Nome", o."Email", o."Ativo"
         FROM public.orientandos_orientandos a
         JOIN public.orientandos_orientadores o
           ON o."Orientador_ID" = a."Orientador_ID"
         WHERE btrim(a."Matricula") = :mat
-          AND lower(btrim(o."Ativo")) IN ('sim', 'true', '1', 's')
         LIMIT 1
         """
     )
     with engine.connect() as conn:
         row = conn.execute(query, {"mat": mat}).mappings().first()
 
-    if not row:
+    if not row or not _flag_ativa(row.get("Ativo")):
         return None
     return {
         "orientador_id": str(row["Orientador_ID"]).strip(),
@@ -386,15 +409,17 @@ def salvar_anexo(
     if uploaded_file is None:
         return False, "Nenhum arquivo enviado."
 
+    oid_seguro = _sanitizar_nome_arquivo(orientador_id)
+    mat_segura = _sanitizar_nome_arquivo(matricula)
     raw_bytes = uploaded_file.getvalue()
     nome_seguro = _sanitizar_nome_arquivo(uploaded_file.name)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    object_path = f"{orientador_id}/{matricula}/{ts}_{nome_seguro}"
+    object_path = f"{oid_seguro}/{mat_segura}/{ts}_{nome_seguro}"
     mime = uploaded_file.type or mimetypes.guess_type(nome_seguro)[0] or "application/octet-stream"
 
     cfg = _get_storage_config()
     if not cfg:
-        destino = Path(pasta_local_fallback) / orientador_id / matricula
+        destino = Path(pasta_local_fallback) / oid_seguro / mat_segura
         destino.mkdir(parents=True, exist_ok=True)
         caminho_local = destino / f"{ts}_{nome_seguro}"
         caminho_local.write_bytes(raw_bytes)
@@ -408,10 +433,14 @@ def salvar_anexo(
     resp = requests.post(endpoint, headers=headers, data=raw_bytes, timeout=60)
     if resp.status_code in (200, 201):
         return True, object_path
-    return False, f"Erro HTTP {resp.status_code} no Supabase Storage: {resp.text}"
+    detalhe = resp.text[:300] if resp.text else ""
+    return False, f"Erro HTTP {resp.status_code} no Supabase Storage: {detalhe}"
 
 
-def baixar_anexo(object_path: str) -> Optional[Tuple[bytes, str]]:
+def baixar_anexo(
+    object_path: str,
+    pasta_local_fallback: str = "planos_trabalho",
+) -> Optional[Tuple[bytes, str]]:
     """
     Baixa o arquivo do Supabase Storage (ou lê do disco local se for fallback).
     Retorna (bytes, nome_arquivo) ou None.
@@ -420,10 +449,12 @@ def baixar_anexo(object_path: str) -> Optional[Tuple[bytes, str]]:
         return None
     caminho = str(object_path).strip()
 
-    # Fallback local
-    local_p = Path(caminho)
+    # Fallback local restrito ao diretório base configurado
+    base_dir = Path(pasta_local_fallback).resolve()
+    local_p = (base_dir / caminho).resolve() if not Path(caminho).is_absolute() else Path(caminho).resolve()
     if local_p.exists() and local_p.is_file():
-        return local_p.read_bytes(), local_p.name
+        if Path(caminho).is_absolute() or local_p.is_relative_to(base_dir):
+            return local_p.read_bytes(), local_p.name
 
     cfg = _get_storage_config()
     if not cfg:
@@ -493,7 +524,7 @@ def render_admin_orientadores() -> None:
                 INSERT INTO public.orientandos_orientadores
                     ("Orientador_ID", "Nome", "Email", "Senha_Hash", "Ativo", "Is_Admin")
                 VALUES
-                    (:oid, :nome, :email, :hash, 'Sim', :admin)
+                    (:oid, :nome, :email, :senha_hash, 'Sim', :admin)
                 ON CONFLICT ("Orientador_ID") DO UPDATE
                 SET "Nome" = EXCLUDED."Nome",
                     "Email" = EXCLUDED."Email",
@@ -509,20 +540,21 @@ def render_admin_orientadores() -> None:
                         "oid": oid_limpo,
                         "nome": nome.strip(),
                         "email": email_limpo,
-                        "hash": senha_hash,
+                        "senha_hash": senha_hash,
                         "admin": "Sim" if is_admin else "Não",
                     },
                 )
             st.success(f"Orientador '{nome.strip()}' salvo com sucesso.")
 
-    df_or = pd.read_sql(
-        text(
-            """
-            SELECT "Orientador_ID", "Nome", "Email", "Ativo", "Is_Admin"
-            FROM public.orientandos_orientadores
-            ORDER BY "Nome"
-            """
-        ),
-        engine,
-    )
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT "Orientador_ID", "Nome", "Email", "Ativo", "Is_Admin"
+                FROM public.orientandos_orientadores
+                ORDER BY "Nome"
+                """
+            )
+        ).mappings().all()
+    df_or = pd.DataFrame([dict(r) for r in rows])
     st.dataframe(df_or, use_container_width=True, hide_index=True)
