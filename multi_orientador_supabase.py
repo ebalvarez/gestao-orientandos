@@ -39,9 +39,13 @@ def get_engine() -> Engine:
     db_url = get_db_url()
     if not db_url:
         raise RuntimeError("DATABASE_URL não configurada nos Secrets.")
-    # Garante compatibilidade SQLAlchemy com prefixo postgres://
+
+    # Normaliza prefixos para usar explicitamente o driver psycopg (v3)
     if db_url.startswith("postgres://"):
-        db_url = db_url.replace("postgres://", "postgresql://", 1)
+        db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
+    elif db_url.startswith("postgresql://"):
+        db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
+
     return create_engine(db_url, pool_pre_ping=True)
 
 
