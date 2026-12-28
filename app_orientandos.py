@@ -3231,13 +3231,137 @@ def acao_atividade(dados, alunos, lista):
 
 
 def acao_editar_tabelas(dados, alunos, lista):
-    aba = st.selectbox("Selecione a aba para editar/excluir linhas:", list(ESTRUTURA_ABAS))
-    editado = st.data_editor(dados[aba], num_rows="dynamic", **FULL)
-    if st.button("Salvar Alterações na Tabela"):
-        dados[aba] = normalizar_aba(aba, editado)
-        salvar_dados(dados)
-        st.success(f"Aba '{aba}' atualizada!")
+    st.subheader("📊 Editar Tabelas Diretamente")
+    aba = st.selectbox(
+        "Selecione a aba para editar/excluir linhas:",
+        list(ESTRUTURA_ABAS),
+        key="edit_tab_aba",
+    )
 
+    df_base = dados[aba].copy()
+    tem_matricula = "Matricula" in df_base.columns
+
+    # Mapa Matrícula -> Nome (e rótulo para filtro)
+    df_alunos = dados.get("Orientandos", alunos)
+    mapa_mat_nome: dict[str, str] = {}
+    opcoes_filtro_aluno = ["Todos"]
+    if not df_alunos.empty and {"Matricula", "Nome"} <= set(df_alunos.columns):
+        for _, r_al in df_alunos.iterrows():
+            m = _txt(r_al.get("Matricula"))
+            n = _txt(r_al.get("Nome"))
+            if m:
+                mapa_mat_nome[m] = n or m
+                opcoes_filtro_aluno.append(f"{n or m} ({m})")
+
+    # Filtros (fora do editor, para não perder alterações acidentais ao trocar)
+    c_filt1, c_filt2 = st.columns([2.0, 1.8])
+    if tem_matricula:
+        filtro_aluno = c_filt1.selectbox(
+            "Filtrar por orientando (nome ou matrícula):",
+            opcoes_filtro_aluno,
+            key=f"edit_tab_aluno_{aba}",
+        )
+    else:
+        filtro_aluno = "Todos"
+        c_filt1.caption("Esta aba não possui coluna de matrícula.")
+
+    busca_texto = c_filt2.text_input(
+        "Buscar na tabela (texto livre):",
+        placeholder="ex.: PCI410038, 2026.2, Concluído...",
+        key=f"edit_tab_busca_{aba}",
+    ).strip().lower()
+
+    # Aplica filtros preservando o índice original
+    df_filtrado = df_base.copy()
+    if tem_matricula and filtro_aluno != "Todos":
+        mat_alvo = filtro_aluno.rsplit("(", 1)[-1].rstrip(")").strip()
+        mascara_al = df_filtrado["Matricula"].apply(
+            lambda cel: _matricula_participa_evento(cel, mat_alvo)
+        )
+        df_filtrado = df_filtrado[mascara_al]
+
+    if busca_texto:
+        mascara_txt = df_filtrado.apply(
+            lambda row: any(busca_texto in _txt(v).lower() for v in row),
+            axis=1,
+        )
+        df_filtrado = df_filtrado[mascara_txt]
+
+    # Prepara tabela para exibição com coluna virtual "Orientando" logo após "Matricula"
+    df_view = df_filtrado.copy()
+    indices_originais = list(df_view.index)
+    if tem_matricula:
+        def _rotulo_orientando(cel) -> str:
+            partes = [p.strip() for p in re.split(r"[,;]", _txt(cel)) if p.strip()]
+            if not partes:
+                return ""
+            nomes = [mapa_mat_nome.get(p, p) for p in partes]
+            return ", ".join(nomes)
+
+        df_view.insert(
+            list(df_view.columns).index("Matricula") + 1,
+            "Orientando",
+            df_view["Matricula"].apply(_rotulo_orientando),
+        )
+
+    st.caption(
+        f"Exibindo {len(df_view)} de {len(df_base)} linha(s) da aba **{aba}**. "
+        "A coluna **Orientando** é apenas visual (não vai para o banco)."
+    )
+
+    editado = st.data_editor(
+        df_view,
+        num_rows="dynamic",
+        hide_index=True,
+        key=f"editor_tabela_{aba}_{filtro_aluno}_{busca_texto}",
+        disabled=["Orientando"] if "Orientando" in df_view.columns else None,
+        **FULL,
+    )
+
+    # Matrícula padrão caso o usuário adicione linha nova estando filtrado por 1 orientando
+    mat_padrao_nova = ""
+    if tem_matricula and filtro_aluno != "Todos":
+        mat_padrao_nova = filtro_aluno.rsplit("(", 1)[-1].rstrip(")").strip()
+
+    if st.button("💾 Salvar Alterações na Tabela", type="primary", key=f"btn_salvar_tab_{aba}"):
+        df_limpo = editado.drop(columns=["Orientando"], errors="ignore").copy()
+        for col in ESTRUTURA_ABAS[aba]:
+            if col not in df_limpo.columns:
+                df_limpo[col] = ""
+        df_limpo = df_limpo[ESTRUTURA_ABAS[aba]]
+
+        # Separa linhas existentes (mantidas/editadas) das novas adicionadas no editor
+        n_orig = len(indices_originais)
+        existentes_editados = df_limpo.iloc[: min(len(df_limpo), n_orig)].copy()
+        novas_linhas = df_limpo.iloc[n_orig:].copy() if len(df_limpo) > n_orig else pd.DataFrame(columns=ESTRUTURA_ABAS[aba])
+
+        # Índices originais que sumiram (excluídos no editor)
+        indices_mantidos = set(indices_originais[: len(existentes_editados)])
+        indices_removidos = [i for i in indices_originais if i not in indices_mantidos]
+
+        df_final = df_base.drop(index=indices_removidos).copy()
+        for pos_local, idx_orig in enumerate(indices_mantidos):
+            if idx_orig in df_final.index:
+                for col in ESTRUTURA_ABAS[aba]:
+                    df_final.at[idx_orig, col] = existentes_editados.iloc[pos_local][col]
+
+        if not novas_linhas.empty:
+            if tem_matricula and mat_padrao_nova:
+                novas_linhas["Matricula"] = novas_linhas["Matricula"].apply(
+                    lambda v: _txt(v) or mat_padrao_nova
+                )
+            if "ID" in ESTRUTURA_ABAS[aba]:
+                base_id = proximo_id(df_final)
+                novas_linhas["ID"] = [
+                    base_id + i if _txt(v) == "" else v
+                    for i, v in enumerate(novas_linhas["ID"])
+                ]
+            df_final = pd.concat([df_final, novas_linhas], ignore_index=True)
+
+        dados[aba] = normalizar_aba(aba, df_final)
+        salvar_dados(dados)
+        st.success(f"Aba '{aba}' atualizada com segurança (demais registros preservados)!")
+        st.rerun()
 
 ACOES_ORIENTADOR = {
     "Início (Painel de Comandos)": acao_inicio,
