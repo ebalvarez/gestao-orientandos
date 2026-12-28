@@ -59,6 +59,57 @@ CANDIDATOS_LOGO = [
     "logo.png",
 ]
 
+DISCIPLINAS_OBRIGATORIAS_PGCIN = {
+    "Mestrado": {
+        "PCI410038": {
+            "nome": "Pesquisa em Ciência da Informação",
+            "creditos": 2.0,
+        },
+        "PCI410039": {
+            "nome": "Fundamentos da Ciência da Informação",
+            "creditos": 2.0,
+        },
+    },
+    "Doutorado": {
+        "PCI510007": {
+            "nome": "Epistemologia da Ciência da Informação",
+            "creditos": 2.0,
+        },
+        "PCI510008": {
+            "nome": "Seminários de Tese",
+            "creditos": 2.0,
+        },
+    },
+}
+
+
+def _normalizar_codigo_disc(texto: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(texto or "").upper())
+
+
+def classificar_disciplina_pgcin(nivel: str, codigo_ou_rotulo: str, nome_livre: str = "") -> tuple[bool, str, float | None, str]:
+    """
+    Retorna (eh_obrigatoria_do_nivel, categoria_credito_mapa, creditos_padrao, codigo_detectado).
+    Qualquer disciplina fora das obrigatórias do nível vira 'Eletivas / Validação'.
+    """
+    nivel_limpo = "Doutorado" if str(nivel).strip().lower().startswith("dout") else "Mestrado"
+    obrigs = DISCIPLINAS_OBRIGATORIAS_PGCIN.get(nivel_limpo, {})
+    alvo_cod = _normalizar_codigo_disc(codigo_ou_rotulo)
+    alvo_nome = _normalizar_codigo_disc(nome_livre)
+
+    for cod, info in obrigs.items():
+        cod_norm = _normalizar_codigo_disc(cod)
+        nome_norm = _normalizar_codigo_disc(info["nome"])
+        if (
+            (cod_norm and cod_norm in alvo_cod)
+            or (cod_norm and cod_norm in alvo_nome)
+            or (nome_norm and nome_norm in alvo_cod)
+            or (nome_norm and nome_norm in alvo_nome)
+        ):
+            return True, "Obrigatórias", float(info["creditos"]), cod
+
+    return False, "Eletivas / Validação", None, ""
+
 
 def _resolver_caminho_logo() -> str | None:
     base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -775,7 +826,6 @@ def salvar_anexo_plano(arquivo, matricula: str, orientador_id: str = "") -> str:
     ok, resultado = salvar_anexo(arquivo, oid, matricula, pasta_local_fallback=PASTA_PLANOS)
     if ok:
         return resultado
-    # Contingência local caso o Storage retorne erro transitório
     st.warning(f"Storage indisponível no momento ({resultado}). Salvando localmente como contingência.")
     os.makedirs(PASTA_PLANOS, exist_ok=True)
     nome = f"{matricula}_{datetime.now():%Y%m%d_%H%M%S}_{nome_arquivo_seguro(arquivo.name)}"
@@ -788,7 +838,6 @@ def _renderizar_botao_anexo(arq: str, key_prefix: str):
     nome = _txt(arq)
     if not nome:
         return
-    # Se for caminho no Storage (contém "/") ou arquivo local existente
     if "/" in nome:
         renderizar_botao_download_anexo(
             nome,
@@ -2011,27 +2060,101 @@ def _registro_credito(mat, codigo, tipo, descricao, creditos, semestre, situacao
 
 
 def _sug_credito(dados, mat, aluno):
+    nivel_aluno = _txt(aluno.get("Nivel")) or "Mestrado"
+    idx_nivel_padrao = 1 if nivel_aluno.lower().startswith("dout") else 0
+    versao_form = st.session_state.get(f"_reset_sug_cred_{mat}", 0)
+
+    c_niv, c_disc = st.columns([1.0, 2.3])
+    nivel_sel = c_niv.selectbox(
+        "Curso / Nível",
+        ["Mestrado", "Doutorado"],
+        index=idx_nivel_padrao,
+        key=f"sug_cred_nivel_{mat}_{versao_form}",
+    )
+
+    obrigs_nivel = DISCIPLINAS_OBRIGATORIAS_PGCIN.get(nivel_sel, {})
+    opcoes_disc = [
+        f"{cod}: {info['nome']} – {info['creditos']:g} créditos teóricos"
+        for cod, info in obrigs_nivel.items()
+    ] + ["Outra disciplina (Eletivas / Validação)"]
+
+    disc_sel = c_disc.selectbox(
+        "Disciplina",
+        opcoes_disc,
+        key=f"sug_cred_disc_{mat}_{versao_form}",
+    )
+
+    eh_outra = disc_sel == "Outra disciplina (Eletivas / Validação)"
+    if eh_outra:
+        c_cod, c_nome = st.columns([1.0, 2.3])
+        codigo_livre = c_cod.text_input(
+            "Código da Disciplina (opcional)",
+            placeholder="Ex.: PCI410099",
+            key=f"sug_cred_cod_livre_{mat}_{versao_form}",
+        ).strip().upper()
+        nome_livre = c_nome.text_input(
+            "Nome da Disciplina / Atividade*",
+            placeholder="Informe a disciplina eletiva ou validação",
+            key=f"sug_cred_nome_livre_{mat}_{versao_form}",
+        ).strip()
+        eh_obrig, categoria_auto, cred_padrao, cod_auto = classificar_disciplina_pgcin(
+            nivel_sel, codigo_livre, nome_livre
+        )
+        codigo_final = cod_auto or codigo_livre
+        nome_final = nome_livre
+    else:
+        eh_obrig, categoria_auto, cred_padrao, cod_auto = classificar_disciplina_pgcin(nivel_sel, disc_sel)
+        codigo_final = cod_auto
+        nome_final = obrigs_nivel[cod_auto]["nome"] if cod_auto in obrigs_nivel else disc_sel
+
+    if eh_obrig:
+        st.success(
+            f"Classificação automática: **Obrigatória** ({nivel_sel} · {codigo_final} · {cred_padrao:g} créditos teóricos)"
+        )
+    else:
+        st.info("Classificação automática: **Eletivas / Validação**")
+
     with st.form(_chave_form("sug_cred", mat)):
-        tipo = st.selectbox("Categoria", CATEGORIAS_CREDITO)
-        codigo = st.text_input("Código da Disciplina (opcional)")
-        nome = st.text_input("Nome da Disciplina / Atividade*")
-        qtd = st.number_input("Créditos*", min_value=0.5, step=0.5, value=4.0)
-        semestre = st.text_input("Semestre (ex: 2026.2)")
-        situacao = st.selectbox("Situação pretendida", ["Concluído", "Em curso"])
+        c1, c2, c3 = st.columns(3)
+        qtd = c1.number_input(
+            "Créditos*",
+            min_value=0.5,
+            step=0.5,
+            value=float(cred_padrao) if cred_padrao is not None else 4.0,
+            disabled=eh_obrig,
+        )
+        semestre = c2.text_input("Semestre (ex: 2026.2)")
+        situacao = c3.selectbox("Situação pretendida", ["Concluído", "Em curso"])
+
         if st.form_submit_button("Enviar Sugestão de Disciplina/Crédito"):
-            if not nome.strip():
+            if not nome_final:
                 st.error("Informe o nome da disciplina ou atividade.")
             else:
+                _, categoria_final, cred_final, cod_final = classificar_disciplina_pgcin(
+                    nivel_sel, codigo_final or disc_sel, nome_final
+                )
+                creditos_salvar = float(cred_final) if cred_final is not None else float(qtd)
+                codigo_salvar = cod_final or codigo_final
+
                 _registrar_sugestao_sem_duplicar(
                     dados,
                     "Creditos",
                     "sug_cred",
                     mat,
-                    _registro_credito(mat, codigo.strip().upper(), tipo, nome.strip(), qtd, semestre, situacao, PENDENTE),
-                    "Sugestão de crédito enviada como 'Pendente validação'!",
+                    _registro_credito(
+                        mat,
+                        codigo_salvar,
+                        categoria_final,
+                        nome_final,
+                        creditos_salvar,
+                        semestre,
+                        situacao,
+                        PENDENTE,
+                    ),
+                    "Sugestão de disciplina/crédito enviada como 'Pendente validação'!",
                     ("Codigo_Disciplina", "Tipo", "Atividade_Disciplina", "Semestre", "Situacao"),
                     "Disciplinas e Créditos",
-                    ["Categoria", "Disciplina / Atividade", "Semestre", "Situação"],
+                    ["Classificação", "Disciplina / Atividade", "Semestre", "Situação"],
                 )
 
 
@@ -3190,7 +3313,6 @@ def painel_orientador(dados: dict):
         badge="Coordenação e Orientação",
     )
 
-    # Isolamento estrito 1-para-1 por carteira
     mats_orientador = get_matriculas_do_orientador(perfil["orientador_id"])
     dados_carteira = _filtrar_dados_carteira(dados, perfil["orientador_id"], mats_orientador)
     alunos = dados_carteira["Orientandos"]
