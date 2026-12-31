@@ -205,6 +205,33 @@ ETAPAS_BANCA = ["Qualificação", "Defesa"]
 RESULTADOS_BANCA = ["Agendada", "Aprovado", "Aprovado com reformulações", "Reprovado"]
 VINCULOS_BANCA = ["Interno", "Externo", "Coorientador(a)"]
 
+# Créditos por produção (None = o aluno escolhe a quantidade)
+CREDITOS_PRODUCAO = {
+    "Produções científicas": {
+        "Artigo Científico": None,
+        "Livro": 2.0,
+        "Capítulo de Livro": 1.0,
+        "Publicação no Enancib": 1.0,
+    },
+    "Produções técnicas": {
+        "Patente": 3.0,
+        "Desenvolvimento de software": 1.0,
+        "Organização de evento da área com publicação de Anais": 1.0,
+        "Coorientação de Trabalho de Conclusão de Curso de graduação": 1.0,
+        "Publicação de livro didático": 1.0,
+    },
+    "Ações de impacto do programa": {
+        "Premiações e/ou menções honrosas de agências de fomento ou associações científicas ou eventos da área": 2.0,
+        "Representação discente do PGCIN": 1.0,
+        "Comissão de avaliação do PGCIN": 1.0,
+        "Comissão de divulgação do PGCIN": 1.0,
+        "Editoração na Encontros Bibli": 1.0,
+        "Atuação em equipes de editoração no Laboratório ou Portal de periódicos da UFSC ou Revista Ágora": 1.0,
+        "Atuação em formulação de políticas e de gestão pública": 1.0,
+    },
+}
+OPCOES_CREDITOS_ARTIGO = [1, 2, 3]
+
 MAPA_TIPO_CREDITO = {
     "Obrigatória": "Obrigatórias",
     "Obrigatórias": "Obrigatórias",
@@ -2166,30 +2193,39 @@ def _sug_credito(dados, mat, aluno):
 
 
 def _sug_producao(dados, mat, aluno):
+    # Fora do st.form para que as opções e os créditos mudem assim que o aluno escolhe
+    categoria = st.selectbox("Categoria", list(CREDITOS_PRODUCAO), key=f"sug_prod_cat_{mat}")
+    tipo = st.selectbox(
+        "Tipo de produção*",
+        list(CREDITOS_PRODUCAO[categoria]),
+        key=f"sug_prod_tipo_{mat}_{categoria}",
+    )
+    cred_sug = CREDITOS_PRODUCAO[categoria][tipo]
+    if cred_sug is None:
+        cred_sug = st.radio(
+            "Quantidade de créditos do artigo*",
+            OPCOES_CREDITOS_ARTIGO,
+            index=None,
+            horizontal=True,
+            key=f"sug_prod_cred_artigo_{mat}",
+        )
+    if cred_sug is not None:
+        st.info(f"Créditos: **{cred_sug:g}** (Atividades Complementares, após validação do orientador)")
+
     with st.form(_chave_form("sug_prod", mat)):
-        categoria = st.selectbox("Categoria", ["Científica", "Técnica"])
-        tipo = st.text_input("Tipo (Artigo, Trabalho em Evento, Capítulo, Software...)*")
         titulo = st.text_input("Título*")
         veiculo = st.text_input("Periódico / Evento / Instituição*")
         status = st.selectbox("Status", ["Em elaboração", "Submetido", "Aceito", "Publicado"])
         ano = st.number_input("Ano", min_value=2020, max_value=2035, value=2026)
         doi = st.text_input("DOI ou Link")
-        c_cred, c_sem = st.columns([1.2, 1.2])
-        cred_sug = c_cred.number_input(
-            "Créditos sugeridos p/ validação (opcional)",
-            min_value=0.0,
-            max_value=20.0,
-            value=0.0,
-            step=0.5,
-        )
-        sem_sug = c_sem.text_input("Semestre de referência (opcional)", placeholder="ex.: 2026.2")
+        sem_sug = st.text_input("Semestre de referência (opcional)", placeholder="ex.: 2026.2")
         if st.form_submit_button("Enviar Sugestão de Produção"):
-            if not titulo.strip() or not tipo.strip():
-                st.error("Informe Tipo e Título da produção.")
+            if not titulo.strip():
+                st.error("Informe o Título da produção.")
+            elif cred_sug is None:
+                st.error("Marque a quantidade de créditos do artigo.")
             else:
-                campos_notif = ["Tipo", "Título", "Status", "DOI/Link"]
-                if cred_sug > 0:
-                    campos_notif.append(f"Créditos sugeridos: {cred_sug:g}")
+                campos_notif = ["Tipo", "Título", "Status", "DOI/Link", f"Créditos sugeridos: {cred_sug:g}"]
                 _registrar_sugestao_sem_duplicar(
                     dados,
                     "Producoes",
@@ -2198,13 +2234,13 @@ def _sug_producao(dados, mat, aluno):
                     {
                         "Matricula": mat,
                         "Categoria": categoria,
-                        "Tipo_Veiculo": tipo.strip(),
+                        "Tipo_Veiculo": tipo,
                         "Titulo": titulo.strip(),
                         "Revista_Evento": veiculo.strip(),
                         "Status": status,
                         "Ano": int(ano),
                         "Link_DOI": doi.strip(),
-                        "Creditos_Sugeridos": float(cred_sug) if cred_sug > 0 else "",
+                        "Creditos_Sugeridos": float(cred_sug),
                         "Semestre_Sugerido": sem_sug.strip(),
                         **PENDENTE,
                     },
@@ -2769,6 +2805,15 @@ def acao_validar(dados, alunos, lista):
             if c_all.button(f"✅ Aprovar todas ({len(itens)})", key=f"btn_ap_tudo_{mat}", **FULL):
                 for it in itens:
                     dados[it["aba"]].at[it["idx"], "Validacao_Status"] = "Aprovado"
+                # Só depois de aprovar tudo: lançar créditos reindexa a tabela Creditos
+                for it in itens:
+                    if it["aba"] != "Producoes":
+                        continue
+                    cred = pd.to_numeric(it["row"].get("Creditos_Sugeridos"), errors="coerce")
+                    if pd.notna(cred) and cred > 0:
+                        _lancar_credito_complementar_aprovado(
+                            dados, mat, "Producoes", it["row"], float(cred), _txt(it["row"].get("Semestre_Sugerido"))
+                        )
                 salvar_dados(dados)
                 _notificar_orientando_por_atualizacao(dados, mat, "Sugestões Aprovadas", f"{len(itens)} solicitação(ões) aprovada(s).")
                 st.success(f"Todas as {len(itens)} pendências de {bloco['nome']} foram aprovadas!")
