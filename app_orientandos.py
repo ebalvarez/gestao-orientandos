@@ -617,9 +617,10 @@ def _pg():
     finally:
         conn.close()
 
+SCHEMA_VERSION = "v2_creditos_sugeridos"
 
 @st.cache_resource(show_spinner=False)
-def _garantir_tabelas_pg(url: str):
+def _garantir_tabelas_pg(url: str, schema_version: str = SCHEMA_VERSION):
     with _pg() as conn, conn.cursor() as cur:
         for aba, colunas in ESTRUTURA_ABAS.items():
             tabela = _tabela_pg(aba)
@@ -633,7 +634,7 @@ def _garantir_tabelas_pg(url: str):
 def inicializar_banco():
     os.makedirs(PASTA_PLANOS, exist_ok=True)
     if usar_postgres():
-        _garantir_tabelas_pg(obter_database_url())
+        _garantir_tabelas_pg(obter_database_url(), SCHEMA_VERSION)
     elif not os.path.exists(ARQUIVO_DB):
         with pd.ExcelWriter(ARQUIVO_DB, engine="openpyxl") as writer:
             for aba, colunas in ESTRUTURA_ABAS.items():
