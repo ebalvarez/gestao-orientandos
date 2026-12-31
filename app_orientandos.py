@@ -286,7 +286,7 @@ ESTRUTURA_ABAS = {
     ],
     "Producoes": (
         "ID Matricula Categoria Tipo_Veiculo Titulo Revista_Evento Status Ano Link_DOI "
-        "Validacao_Status Origem_Registro"
+        "Creditos_Sugeridos Semestre_Sugerido Validacao_Status Origem_Registro"
     ).split(),
     "Bancas": (
         "ID Matricula Etapa Data Hora Local_Link Membro_1_Presidente Membro_2 Membro_3 "
@@ -296,7 +296,10 @@ ESTRUTURA_ABAS = {
         "ID Matricula Data Pauta_Avancos Orientacoes_Repassadas Proximos_Passos Prazo "
         "Arquivo_Anexo Validacao_Status Origem_Registro"
     ).split(),
-    "Atividades": "ID Matricula Data Descricao_Atividade Horas_Creditos Validacao_Status Origem_Registro".split(),
+    "Atividades": (
+        "ID Matricula Data Descricao_Atividade Horas_Creditos "
+        "Creditos_Sugeridos Semestre_Sugerido Validacao_Status Origem_Registro"
+    ).split(),
     "Reunioes": (
         "ID Matricula Nome_Orientando Email_Orientando Email_Orientador Data_Reuniao Hora Local_Link "
         "Pauta Email_Enviado Orientador_ID"
@@ -667,7 +670,10 @@ def normalizar_aba(aba: str, df: pd.DataFrame) -> pd.DataFrame:
     return NORMALIZADORES_ABA[aba](df) if aba in NORMALIZADORES_ABA and not df.empty else df
 
 
-COLUNAS_NUMERICAS = ("ID", "Ano_Entrada", "Meses_Prorrogacao", "Creditos", "Progresso_Pct", "Ano")
+COLUNAS_NUMERICAS = (
+    "ID", "Ano_Entrada", "Meses_Prorrogacao", "Creditos",
+    "Creditos_Sugeridos", "Progresso_Pct", "Ano"
+)
 
 
 def _numerizar(df: pd.DataFrame) -> pd.DataFrame:
@@ -2167,10 +2173,22 @@ def _sug_producao(dados, mat, aluno):
         status = st.selectbox("Status", ["Em elaboração", "Submetido", "Aceito", "Publicado"])
         ano = st.number_input("Ano", min_value=2020, max_value=2035, value=2026)
         doi = st.text_input("DOI ou Link")
+        c_cred, c_sem = st.columns([1.2, 1.2])
+        cred_sug = c_cred.number_input(
+            "Créditos sugeridos p/ validação (opcional)",
+            min_value=0.0,
+            max_value=20.0,
+            value=0.0,
+            step=0.5,
+        )
+        sem_sug = c_sem.text_input("Semestre de referência (opcional)", placeholder="ex.: 2026.2")
         if st.form_submit_button("Enviar Sugestão de Produção"):
             if not titulo.strip() or not tipo.strip():
                 st.error("Informe Tipo e Título da produção.")
             else:
+                campos_notif = ["Tipo", "Título", "Status", "DOI/Link"]
+                if cred_sug > 0:
+                    campos_notif.append(f"Créditos sugeridos: {cred_sug:g}")
                 _registrar_sugestao_sem_duplicar(
                     dados,
                     "Producoes",
@@ -2185,12 +2203,14 @@ def _sug_producao(dados, mat, aluno):
                         "Status": status,
                         "Ano": int(ano),
                         "Link_DOI": doi.strip(),
+                        "Creditos_Sugeridos": float(cred_sug) if cred_sug > 0 else "",
+                        "Semestre_Sugerido": sem_sug.strip(),
                         **PENDENTE,
                     },
-                    "Produção enviada como 'Pendente validação'!",
+                    "Produção enviada como 'Pendente validação' (créditos sujeitos à validação do orientador)!",
                     ("Categoria", "Tipo_Veiculo", "Titulo", "Revista_Evento", "Ano"),
                     "Produção Científica e Técnica",
-                    ["Tipo", "Título", "Status", "DOI/Link"],
+                    campos_notif,
                 )
 
 
@@ -2199,10 +2219,22 @@ def _sug_atividade(dados, mat, aluno):
         data = st.text_input("Data / Período*")
         descricao = st.text_area("Descrição da Atividade realizada*")
         horas = st.text_input("Carga Horária ou Créditos Equivalentes")
+        c_cred, c_sem = st.columns([1.2, 1.2])
+        cred_sug = c_cred.number_input(
+            "Créditos sugeridos p/ validação (opcional)",
+            min_value=0.0,
+            max_value=20.0,
+            value=0.0,
+            step=0.5,
+        )
+        sem_sug = c_sem.text_input("Semestre de referência (opcional)", placeholder="ex.: 2026.2")
         if st.form_submit_button("Enviar Registro de Atividade"):
             if not descricao.strip():
                 st.error("Descreva a atividade realizada.")
             else:
+                campos_notif = ["Data / Período", "Descrição", "Carga Horária"]
+                if cred_sug > 0:
+                    campos_notif.append(f"Créditos sugeridos: {cred_sug:g}")
                 _registrar_sugestao_sem_duplicar(
                     dados,
                     "Atividades",
@@ -2213,12 +2245,14 @@ def _sug_atividade(dados, mat, aluno):
                         "Data": data.strip(),
                         "Descricao_Atividade": descricao.strip(),
                         "Horas_Creditos": horas.strip(),
+                        "Creditos_Sugeridos": float(cred_sug) if cred_sug > 0 else "",
+                        "Semestre_Sugerido": sem_sug.strip(),
                         **PENDENTE,
                     },
-                    "Atividade enviada como 'Pendente validação'!",
+                    "Atividade enviada como 'Pendente validação' (créditos sujeitos à validação do orientador)!",
                     ("Data", "Descricao_Atividade", "Horas_Creditos"),
                     "Outras Atividades",
-                    ["Data / Período", "Descrição", "Carga Horária"],
+                    campos_notif,
                 )
 
 
@@ -2565,6 +2599,8 @@ ROTULOS_CAMPOS_VALIDACAO = {
     "Link_DOI": "DOI ou link",
     "Descricao_Atividade": "Descrição da atividade",
     "Horas_Creditos": "Carga horária / Créditos equivalentes",
+    "Creditos_Sugeridos": "Créditos sugeridos p/ validação",
+    "Semestre_Sugerido": "Semestre de referência sugerido",
 }
 
 CAMPOS_OCULTOS_VALIDACAO = {"ID", "Matricula", "Validacao_Status", "Origem_Registro", "Arquivo_Anexo"}
@@ -2645,6 +2681,56 @@ def _coletar_pendencias_agrupadas(dados: dict, alunos: pd.DataFrame) -> dict[str
     return agrupado
 
 
+def _lancar_credito_complementar_aprovado(
+    dados: dict,
+    mat: str,
+    aba: str,
+    r: pd.Series,
+    creditos: float,
+    semestre: str,
+) -> bool:
+    if not mat or mat == "sem_matricula" or creditos <= 0:
+        return False
+
+    if aba == "Producoes":
+        codigo = f"PROD-{_txt(r.get('Ano')) or datetime.today().year}"
+        descricao = f"[{_txt(r.get('Tipo_Veiculo')) or 'Produção'}] {_txt(r.get('Titulo'))}".strip()
+        sem_ref = semestre.strip() or _txt(r.get("Ano"))
+    else:
+        codigo = "ATIV-COMP"
+        descricao = _txt(r.get("Descricao_Atividade"))
+        sem_ref = semestre.strip() or _txt(r.get("Data"))
+
+    df_cred = dados.get("Creditos", pd.DataFrame())
+    if not df_cred.empty:
+        sub = filtrar_matricula(df_cred, mat)
+        ja_existe = (
+            (sub["Tipo"].astype(str).str.strip() == "Atividades Complementares")
+            & (sub["Atividade_Disciplina"].astype(str).str.strip() == descricao)
+            & (sub["Semestre"].astype(str).str.strip() == sem_ref)
+        ).any()
+        if ja_existe:
+            return False
+
+    adicionar_registros(
+        dados,
+        "Creditos",
+        [
+            _registro_credito(
+                mat=mat,
+                codigo=codigo,
+                tipo="Atividades Complementares",
+                descricao=descricao,
+                creditos=float(creditos),
+                semestre=sem_ref,
+                situacao="Concluído",
+                padrao=OFICIAL,
+            )
+        ],
+    )
+    return True
+
+
 def acao_validar(dados, alunos, lista):
     st.subheader("✅ Central de Validação por Orientando")
     agrupado = _coletar_pendencias_agrupadas(dados, alunos)
@@ -2694,13 +2780,60 @@ def acao_validar(dados, alunos, lista):
 
                 with st.expander(f"{it['rotulo_aba']} · {it['acao_txt']} — {it['resumo_txt']} (#{reg_id})", expanded=expandir_padrao):
                     _renderizar_detalhes_sugestao(aba, r, mat, chave_item)
+
+                    if aba in ("Producoes", "Atividades"):
+                        cred_num = pd.to_numeric(r.get("Creditos_Sugeridos"), errors="coerce")
+                        cred_inicial = 0.0 if pd.isna(cred_num) else float(cred_num)
+                        sem_inicial = _txt(r.get("Semestre_Sugerido")) or (
+                            _txt(r.get("Ano")) if aba == "Producoes" else _txt(r.get("Data"))
+                        )
+                        lancou_credito_padrao = cred_inicial > 0
+
+                        with st.container(border=True):
+                            st.caption("🎓 Validação de créditos em **Atividades Complementares** (opcional)")
+                            cc1, cc2, cc3 = st.columns([1.6, 1.0, 1.2])
+                            lancar_cred = cc1.checkbox(
+                                "Converter em créditos ao aprovar",
+                                value=lancou_credito_padrao,
+                                key=f"chk_cred_{chave_item}",
+                            )
+                            cred_val = cc2.number_input(
+                                "Créditos",
+                                min_value=0.0,
+                                max_value=20.0,
+                                value=cred_inicial,
+                                step=0.5,
+                                key=f"num_cred_{chave_item}",
+                            )
+                            sem_val = cc3.text_input(
+                                "Semestre",
+                                value=sem_inicial,
+                                key=f"txt_sem_{chave_item}",
+                            )
+                    else:
+                        lancar_cred = False
+                        cred_val = 0.0
+                        sem_val = ""
+
                     st.divider()
                     c_ap, c_mod, c_rj = st.columns(3)
                     if c_ap.button("✅ Aprovar", key=f"btn_ap_{chave_item}", type="primary", **FULL):
                         dados[aba].at[idx, "Validacao_Status"] = "Aprovado"
+                        cred_ok = False
+                        if aba in ("Producoes", "Atividades") and lancar_cred and cred_val > 0:
+                            cred_ok = _lancar_credito_complementar_aprovado(
+                                dados, mat, aba, r, float(cred_val), sem_val
+                            )
                         salvar_dados(dados)
-                        _notificar_orientando_por_atualizacao(dados, mat, it["rotulo_aba"], f"Aprovado: {it['resumo_txt']}")
-                        st.success("Sugestão aprovada!")
+                        resumo_notif = f"Aprovado: {it['resumo_txt']}"
+                        if cred_ok:
+                            resumo_notif += f" (+{float(cred_val):g} cr. em Atividades Complementares)"
+                        _notificar_orientando_por_atualizacao(dados, mat, it["rotulo_aba"], resumo_notif)
+                        st.success(
+                            "Sugestão aprovada e créditos lançados em Atividades Complementares!"
+                            if cred_ok
+                            else "Sugestão aprovada!"
+                        )
                         st.rerun()
                     if c_mod.button("✏️ Solicitar modificações", key=f"btn_mod_{chave_item}", **FULL):
                         st.session_state[key_mod_aberta] = not st.session_state.get(key_mod_aberta, False)
