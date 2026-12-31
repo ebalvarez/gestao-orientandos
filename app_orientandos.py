@@ -231,6 +231,8 @@ CREDITOS_PRODUCAO = {
     },
 }
 OPCOES_CREDITOS_ARTIGO = [1, 2, 3]
+STATUS_QUE_PONTUAM = ("Aceito", "Publicado")
+CATEGORIA_SEM_EXIGENCIA_STATUS = "Ações de impacto do programa"
 
 MAPA_TIPO_CREDITO = {
     "Obrigatória": "Obrigatórias",
@@ -2192,25 +2194,33 @@ def _sug_credito(dados, mat, aluno):
                 )
 
 
-def _sug_producao(dados, mat, aluno):
-    # Fora do st.form para que as opções e os créditos mudem assim que o aluno escolhe
-    categoria = st.selectbox("Categoria", list(CREDITOS_PRODUCAO), key=f"sug_prod_cat_{mat}")
+def _seletores_producao(prefixo: str, mat: str):
+    # Fora do st.form para que as opções e os créditos mudem assim que a escolha é feita
+    categoria = st.selectbox("Categoria", list(CREDITOS_PRODUCAO), key=f"{prefixo}_cat_{mat}")
     tipo = st.selectbox(
         "Tipo de produção*",
         list(CREDITOS_PRODUCAO[categoria]),
-        key=f"sug_prod_tipo_{mat}_{categoria}",
+        key=f"{prefixo}_tipo_{mat}_{categoria}",
     )
-    cred_sug = CREDITOS_PRODUCAO[categoria][tipo]
-    if cred_sug is None:
-        cred_sug = st.radio(
+    creditos = CREDITOS_PRODUCAO[categoria][tipo]
+    if creditos is None:
+        creditos = st.radio(
             "Quantidade de créditos do artigo*",
             OPCOES_CREDITOS_ARTIGO,
             index=None,
             horizontal=True,
-            key=f"sug_prod_cred_artigo_{mat}",
+            key=f"{prefixo}_cred_artigo_{mat}",
         )
-    if cred_sug is not None:
-        st.info(f"Créditos: **{cred_sug:g}** (Atividades Complementares, após validação do orientador)")
+    if creditos is not None:
+        nota = ", após validação do orientador" if prefixo == "sug_prod" else ""
+        if categoria != CATEGORIA_SEM_EXIGENCIA_STATUS:
+            nota += ". Só contam produções aceitas ou publicadas"
+        st.info(f"Créditos: **{creditos:g}** (Atividades Complementares{nota})")
+    return categoria, tipo, creditos
+
+
+def _sug_producao(dados, mat, aluno):
+    categoria, tipo, cred_sug = _seletores_producao("sug_prod", mat)
 
     with st.form(_chave_form("sug_prod", mat)):
         titulo = st.text_input("Título*")
@@ -2245,7 +2255,7 @@ def _sug_producao(dados, mat, aluno):
                         **PENDENTE,
                     },
                     "Produção enviada como 'Pendente validação' (créditos sujeitos à validação do orientador)!",
-                    ("Categoria", "Tipo_Veiculo", "Titulo", "Revista_Evento", "Ano"),
+                    ("Categoria", "Tipo_Veiculo", "Titulo", "Revista_Evento", "Ano", "Status"),
                     "Produção Científica e Técnica",
                     campos_notif,
                 )
@@ -2718,6 +2728,14 @@ def _coletar_pendencias_agrupadas(dados: dict, alunos: pd.DataFrame) -> dict[str
     return agrupado
 
 
+def _exige_status(registro) -> bool:
+    return _txt(registro.get("Categoria")) != CATEGORIA_SEM_EXIGENCIA_STATUS
+
+
+def _producao_pontua(registro) -> bool:
+    return not _exige_status(registro) or _txt(registro.get("Status")) in STATUS_QUE_PONTUAM
+
+
 def _lancar_credito_complementar_aprovado(
     dados: dict,
     mat: str,
@@ -2727,6 +2745,8 @@ def _lancar_credito_complementar_aprovado(
     semestre: str,
 ) -> bool:
     if not mat or mat == "sem_matricula" or creditos <= 0:
+        return False
+    if aba == "Producoes" and not _producao_pontua(r):
         return False
 
     if aba == "Producoes":
@@ -2744,8 +2764,10 @@ def _lancar_credito_complementar_aprovado(
         ja_existe = (
             (sub["Tipo"].astype(str).str.strip() == "Atividades Complementares")
             & (sub["Atividade_Disciplina"].astype(str).str.strip() == descricao)
-            & (sub["Semestre"].astype(str).str.strip() == sem_ref)
-        ).any()
+        )
+        if not (aba == "Producoes" and _exige_status(r)):
+            ja_existe &= sub["Semestre"].astype(str).str.strip() == sem_ref
+        ja_existe = ja_existe.any()
         if ja_existe:
             return False
 
@@ -2833,7 +2855,8 @@ def acao_validar(dados, alunos, lista):
                         sem_inicial = _txt(r.get("Semestre_Sugerido")) or (
                             _txt(r.get("Ano")) if aba == "Producoes" else _txt(r.get("Data"))
                         )
-                        lancou_credito_padrao = cred_inicial > 0
+                        pontua = aba != "Producoes" or _producao_pontua(r)
+                        lancou_credito_padrao = cred_inicial > 0 and pontua
 
                         with st.container(border=True):
                             st.caption("🎓 Validação de créditos em **Atividades Complementares** (opcional)")
@@ -2842,6 +2865,7 @@ def acao_validar(dados, alunos, lista):
                                 "Converter em créditos ao aprovar",
                                 value=lancou_credito_padrao,
                                 key=f"chk_cred_{chave_item}",
+                                disabled=not pontua,
                             )
                             cred_val = cc2.number_input(
                                 "Créditos",
@@ -2856,6 +2880,8 @@ def acao_validar(dados, alunos, lista):
                                 value=sem_inicial,
                                 key=f"txt_sem_{chave_item}",
                             )
+                            if not pontua:
+                                st.caption("Sem créditos: a produção ainda não foi aceita nem publicada.")
                     else:
                         lancar_cred = False
                         cred_val = 0.0
@@ -3305,17 +3331,43 @@ def acao_producao(dados, alunos, lista):
     mat = selecionar_orientando(lista)
     if mat is None:
         return
+    categoria, tipo, creditos = _seletores_producao("form_prod", mat)
     with st.form(_chave_form("form_prod", mat)):
-        categoria = st.selectbox("Categoria", ["Científica", "Técnica"])
-        tipo = st.text_input("Tipo (Artigo, Trabalho em Evento, Capítulo, Software...)")
-        titulo = st.text_input("Título da Produção")
+        titulo = st.text_input("Título da Produção*")
         veiculo = st.text_input("Periódico / Evento / Instituição")
         status = st.selectbox("Status", ["Em elaboração", "Submetido", "Aceito", "Publicado"])
         ano = st.number_input("Ano", min_value=2020, max_value=2035, value=2026)
         doi = st.text_input("DOI ou Link")
+        semestre = st.text_input("Semestre de referência (opcional)", placeholder="ex.: 2026.2")
         if st.form_submit_button("Salvar Produção"):
-            registrar(dados, "Producoes", {"Matricula": mat, "Categoria": categoria, "Tipo_Veiculo": tipo, "Titulo": titulo, "Revista_Evento": veiculo, "Status": status, "Ano": ano, "Link_DOI": doi, **OFICIAL}, "Produção salva!")
-            _resetar_form("form_prod", mat)
+            if not titulo.strip():
+                st.error("Informe o Título da produção.")
+            elif creditos is None:
+                st.error("Marque a quantidade de créditos do artigo.")
+            else:
+                registro = {
+                    "Matricula": mat,
+                    "Categoria": categoria,
+                    "Tipo_Veiculo": tipo,
+                    "Titulo": titulo.strip(),
+                    "Revista_Evento": veiculo.strip(),
+                    "Status": status,
+                    "Ano": int(ano),
+                    "Link_DOI": doi.strip(),
+                    "Creditos_Sugeridos": float(creditos),
+                    "Semestre_Sugerido": semestre.strip(),
+                    **OFICIAL,
+                }
+                registrar(dados, "Producoes", registro, "Produção salva!")
+                if not _producao_pontua(registro):
+                    st.warning("Sem créditos por enquanto: só contam produções aceitas ou publicadas.")
+                elif _lancar_credito_complementar_aprovado(
+                    dados, mat, "Producoes", pd.Series(registro), float(creditos), semestre
+                ):
+                    st.success(f"{creditos:g} cr. lançado(s) em Atividades Complementares.")
+                else:
+                    st.warning("Este crédito já estava lançado e não foi somado de novo.")
+                _resetar_form("form_prod", mat)
 
 
 def acao_banca(dados, alunos, lista):
